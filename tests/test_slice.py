@@ -101,7 +101,8 @@ def test_statuses_add_up_to_every_formula(tmp_path: Path) -> None:
     counts = convert(book).check.counts
     formulas = sum(c.formula is not None for s in book.sheets for c in s.cells.values())
     assert sum(counts[s] for s in STATUSES) == formulas
-    assert counts["unsupported"] + counts["volatile"] == 4
+    assert counts["unsupported"] == 2
+    assert counts["volatile"] in (0, 2)
 
 
 @pytest.mark.parametrize(

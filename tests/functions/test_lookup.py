@@ -179,6 +179,7 @@ COPIED = {
     "=INDEX(Prices!$A$2:$D$9,MATCH(A2,Prices!$A$2:$A$9,0),MATCH(\"Price\",Prices!$A$1:$D$1,0))": "cell_at(",
     "=INDEX(Prices!$C$2:$C$9,ROW()-1)": "item_at(",
     "=INDEX(Prices!$C$2:$C$9,ROWS(A$2:A2))": "item_at(",
+    "=IFERROR(VLOOKUP(A2&\"x\",Prices!$A$2:$D$9,3,FALSE),0)": "if_error(lookup_exact(",
     "=VLOOKUP(A2,Prices!$A$2:$D$9,MOD(B2,3)+2,FALSE)": "lookup_in_lines(",
     "=MATCH(A2,Prices!$A$1:$A$9,0)": "position_exact(",
     "=VLOOKUP(B2,$B$2:$B$13,1)": "lookup_nearest(units, inputs.units, inputs.units)",
