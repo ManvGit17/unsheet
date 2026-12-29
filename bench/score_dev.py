@@ -15,7 +15,7 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from score import run_all, totals
+from score import run_all, save_totals, totals
 
 DATA = Path(os.environ.get("UNSHEET_DATA", "D:/unsheet-data"))
 
@@ -27,13 +27,15 @@ def main() -> None:
         listing = sorted(listing, key=lambda r: hashlib.sha256(Path(r[0]).name.encode()).hexdigest())[:300]
     expected = {path: count for path, count in sorted(listing, key=lambda r: -r[1])}
     start = time.time()
-    rows = run_all(list(expected), details=True, label="dev")
+    log = DATA / "results" / "dev_all.log.jsonl" if everything else None
+    rows = run_all(list(expected), details=True, label="dev", log=log)
     result = totals(rows, expected)
     out = DATA / "results"
     out.mkdir(exist_ok=True)
     name = "dev_all" if everything else "dev_sample"
     (out / f"{name}.json").write_text(json.dumps(rows), encoding="utf-8")
     print(json.dumps(result, indent=1))
+    save_totals(name, result, "python bench/score_dev.py" + (" --all" if everything else ""))
     reasons: Counter[str] = Counter()
     files: Counter[str] = Counter()
     for row in rows:
