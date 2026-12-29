@@ -1,0 +1,9 @@
+{
+  "name": "unsheet-web",
+  "private": true,
+  "description": "Local copies of what the page loads from the CDN, used by web/tests only.",
+  "dependencies": {
+    "@astral-sh/ruff-wasm-web": "0.17.8",
+    "pyodide": "314.0.8"
+  }
+}

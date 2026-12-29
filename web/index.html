@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<!-- The worker is started from a blob: address so that it inherits this policy. See app.js. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' https://cdn.jsdelivr.net/npm/pyodide@314.0.8/ https://cdn.jsdelivr.net/npm/@astral-sh/ruff-wasm-web@0.17.8/; connect-src 'self' https://cdn.jsdelivr.net/npm/pyodide@314.0.8/ https://cdn.jsdelivr.net/npm/@astral-sh/ruff-wasm-web@0.17.8/; worker-src blob:; style-src 'self'; img-src 'self'; form-action 'none'; base-uri 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="Turn an Excel workbook into readable Python, in your browser. The workbook is not uploaded.">
+<meta name="pyodide-base" content="https://cdn.jsdelivr.net/npm/pyodide@314.0.8/">
+<meta name="ruff-base" content="https://cdn.jsdelivr.net/npm/@astral-sh/ruff-wasm-web@0.17.8/">
+<title>unsheet: Excel workbook to Python</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<header>
+  <p class="brand">unsheet</p>
+  <h1>Turn an Excel workbook into readable Python</h1>
+  <p>Every formula cell is run again in Python and compared with the answer Excel saved in the file.</p>
+</header>
+
+<main>
+  <section id="choose" aria-label="Choose a workbook">
+    <input type="file" id="file" class="hidden-input" accept=".xlsx,.xlsm" aria-describedby="limits privacy">
+    <label for="file" id="drop">
+      <span class="drop-main">Choose a workbook</span>
+      <span class="drop-more">or drop it here</span>
+    </label>
+    <p id="limits" class="small">.xlsx or .xlsm, up to 25 MB.
+      <button type="button" id="sample" class="link">Try the sample</button>, a small invented loan schedule.</p>
+    <p id="privacy"><strong>Your workbook never leaves this computer.</strong>
+      This page reads it inside your browser and does not upload it.</p>
+    <noscript><p class="problem">This page needs JavaScript.</p></noscript>
+  </section>
+
+  <section id="working" aria-label="Progress" hidden>
+    <div>
+      <p id="stage" role="status" aria-live="polite"></p>
+      <p class="small"><span id="working-name" class="name"></span> <span id="clock" aria-hidden="true"></span></p>
+    </div>
+    <button type="button" id="cancel">Cancel</button>
+  </section>
+
+  <p id="notice" class="problem" role="alert" hidden></p>
+
+  <section id="results" aria-labelledby="results-title" hidden>
+    <h2 id="results-title" tabindex="-1"></h2>
+    <ul id="summary"></ul>
+    <dl id="counts">
+      <div><dt>match</dt><dd data-count="match"></dd><dd class="small">same answer as Excel</dd></div>
+      <div><dt>mismatch</dt><dd data-count="mismatch"></dd><dd class="small">different answer</dd></div>
+      <div><dt>unsupported</dt><dd data-count="unsupported"></dd><dd class="small">not converted</dd></div>
+      <div><dt>volatile</dt><dd data-count="volatile"></dd><dd class="small">date or random number</dd></div>
+    </dl>
+    <div class="bar">
+      <h3>Files</h3>
+      <button type="button" id="copy">Copy this file</button>
+      <button type="button" id="download" class="primary">Download all (.zip)</button>
+    </div>
+    <p id="copied" class="small" role="status"></p>
+    <div id="tabs" role="tablist" aria-label="Files"></div>
+    <div id="panel" role="tabpanel" tabindex="0">
+      <p id="cut" class="small" hidden></p>
+      <pre id="code"></pre>
+    </div>
+    <p id="unformatted" class="small" hidden>The code formatter could not be loaded, so long lines are not wrapped.</p>
+  </section>
+
+  <section id="about">
+    <h2>What you get</h2>
+    <ul>
+      <li><code>model.py</code>: the calculation, with the inputs at the top.</li>
+      <li><code>excel_functions.py</code>: the Excel functions this workbook uses, written in Python.</li>
+      <li><code>test_model.py</code>: a test that repeats the comparison with Excel.</li>
+      <li><code>REPORT.md</code>: every cell that differs or was not converted.</li>
+    </ul>
+    <p class="small">The first conversion downloads Python and a code formatter (up to 25 MB) from the jsDelivr
+      network. No part of your workbook is sent. Macros, charts and pivot tables are ignored.</p>
+  </section>
+</main>
+</body>
+</html>
