@@ -19,8 +19,9 @@ from .functions import helper_names, helper_source
 from .layout import ATOM, B, Code, E, K, Layout, N, Region, T, kind_of
 from .lookups import resolve_references
 from .naming import BUILTINS, class_name, name_regions, one_line, sheet_names, snake
-from .parser import Binary, FormulaError, Node, Parser, Unsupported, walk
+from .parser import Binary, Call, FormulaError, Node, Parser, Unsupported, walk
 from .patterns import DOWN, Block, Rect, Step, Use, find_blocks, order_blocks, plan_inputs, tidy, uses
+from .ranges import Subtotals, resize_sums
 from .reader import Cell, ErrorValue, Sheet, Value, Workbook, is_date_format
 
 HELPER_FILE = "excel_functions"
@@ -522,8 +523,9 @@ class ModelWriter:
 def _parse_all(book: Workbook) -> tuple[dict[str, dict[tuple[int, int], tuple[int, Node]]], int]:
     """Every formula as (pattern number, tree), by sheet and cell, and the number of patterns."""
     parser = Parser(book)
+    subtotals = Subtotals(book)
     numbers: dict[Node, int] = {}
-    seen: dict[int, tuple[Node, Node]] = {}  # by id: the tree as parsed and as resolved
+    seen: dict[int, tuple[Node, Node, bool]] = {}  # by id: the tree as parsed, as resolved, has subtotals
     numbered: dict[int, int] = {}
     result: dict[str, dict[tuple[int, int], tuple[int, Node]]] = {}
     for sheet in book.sheets:
@@ -535,17 +537,26 @@ def _parse_all(book: Workbook) -> tuple[dict[str, dict[tuple[int, int], tuple[in
             parsed = parser.parse(cell.formula, sheet.name, row, col)
             known = seen.get(id(parsed))
             if known is None:
-                tree = _short(resolve_references(parsed, sheet.name, row, col, parser))
+                tree = resolve_references(parsed, sheet.name, row, col, parser)
+                tree = _short(resize_sums(tree, sheet.name, row, col))
                 # Keeping `parsed` here keeps its id from being used again.
-                known = seen[id(parsed)] = parsed, tree
+                known = seen[id(parsed)] = parsed, tree, _has_subtotal(tree)
                 numbered[id(tree)] = numbers.setdefault(tree, len(numbers))
             tree = known[1]
-            trees[at] = numbered[id(tree)], tree
+            if known[2]:
+                tree = _short(subtotals.settle(tree, sheet.name, *at))
+                trees[at] = numbers.setdefault(tree, len(numbers)), tree
+            else:
+                trees[at] = numbered[id(tree)], tree
     return result, len(numbers)
 
 
 def _short(tree: Node) -> Node:
     return TOO_LONG if sum(1 for _ in zip(walk(tree), range(MAX_NODES))) >= MAX_NODES else tree
+
+
+def _has_subtotal(tree: Node) -> bool:
+    return any(isinstance(n, Call) and n.name == "SUBTOTAL" for n in walk(tree))
 
 
 def _clip(rect: Rect, sheet: Sheet | None) -> Rect:

@@ -80,6 +80,8 @@ class Sheet:
     cells: dict[tuple[int, int], Cell] = field(default_factory=dict)
     max_row: int = 0
     max_col: int = 0
+    hidden_rows: set[int] = field(default_factory=set)
+    filtered_rows: set[int] = field(default_factory=set)  # those hidden by a filter, not by hand
 
     def text_at(self, row: int, col: int) -> str | None:
         """The text of a label cell, or None. Never returns a formula's saved answer."""
@@ -299,13 +301,20 @@ def _read_sheet(
     shared: dict[str, tuple[str, tuple[int, int]]] = {}
     pending: list[tuple[Cell, str]] = []
     row = col = 0
+    saved_views = False  # other people's views of the sheet come after the sheet's own filter
     for event, element in package.events(part, ("start", "end")):
         tag = _local(element.tag)
         if event == "start":
             if tag == "row":
                 row = int(element.get("r") or row + 1)
                 col = 0
+                if element.get("hidden") in ("1", "true"):
+                    sheet.hidden_rows.add(row)
+            elif tag == "customSheetViews":
+                saved_views = True
             continue
+        if tag == "autoFilter" and not saved_views:
+            _mark_filtered(sheet, element)
         if tag == "row" or tag == "conditionalFormatting":
             element.clear()
             continue
@@ -368,6 +377,13 @@ def _read_sheet(
     return sheet
 
 
+def _mark_filtered(sheet: Sheet, element: ET.Element) -> None:
+    """Remember which hidden rows are hidden by this filter, since totals treat those differently."""
+    if element.get("ref") and any(_local(child.tag) == "filterColumn" for child in element):
+        first, _, last, _ = split_range(element.get("ref", ""))
+        sheet.filtered_rows |= {r for r in sheet.hidden_rows if first < r <= last}
+
+
 def _mark_array_members(sheet: Sheet) -> None:
     """Cells filled by a neighbour's array formula hold an answer, not a constant."""
     for owner in [c for c in sheet.cells.values() if c.array]:
@@ -390,6 +406,9 @@ def _read_table(package: _Package, part: str, sheet: Sheet) -> Table | None:
     root = package.tree(part)
     if root is None or not root.get("ref"):
         return None
+    for section in root:
+        if _local(section.tag) == "autoFilter":
+            _mark_filtered(sheet, section)
     r0, c0, r1, c1 = split_range(root.get("ref", ""))
     columns = [
         _unescape(col.get("name", ""))
