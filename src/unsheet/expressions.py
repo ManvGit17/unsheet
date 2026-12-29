@@ -280,10 +280,10 @@ class LineScope(Scope):
             region = self.region_at(sheet, full)
             if region and region.shape == "grid":
                 return f"zip(*{code.text})", code.kinds, region
-            return f"zip({', '.join(c.text for c in lines)})", code.kinds, region
+            return f"zip({', '.join(c.text for c in lines)}, strict=True)", code.kinds, region
         if helper:
             lines = [self.layout.line(sheet, r, DOWN) for r in full.lines(DOWN)]
-            return f"zip({', '.join(c.text for c in lines)})", code.kinds, None
+            return f"zip({', '.join(c.text for c in lines)}, strict=True)", code.kinds, None
         return code.text, code.kinds, None
 
     def few_lines(self, node: Range) -> list[tuple[Code, bool]] | None:
@@ -333,7 +333,7 @@ class LineScope(Scope):
         names = list(self.iterators.values())
         sequences = list(self.iterators)
         if len(names) > 1:
-            target, source = f"{', '.join(names)}", f"zip({', '.join(sequences)})"
+            target, source = f"{', '.join(names)}", f"zip({', '.join(sequences)}, strict=True)"
         elif names:
             target, source = names[0], sequences[0]
         else:
@@ -425,7 +425,7 @@ class GridScope(LineScope):
             if code.text == names[0]:
                 row = f"list({sequences[0]})"
         else:
-            row = f"[{code.text} for {', '.join(names)} in zip({', '.join(sequences)})]"
+            row = f"[{code.text} for {', '.join(names)} in zip({', '.join(sequences)}, strict=True)]"
         saved, self.w.volatile_used = self.w.volatile_used, True  # each row must be its own list
         built = super().build(Code(row))
         self.w.volatile_used = saved
@@ -917,7 +917,7 @@ class Expressions:
             sequences.append(code.text)
             self.bound[leaf] = Code(name, code.kinds, exact=bool(region and region.is_input))
         code = self.write(node, scope)
-        source = sequences[0] if len(names) == 1 else f"zip({', '.join(sequences)})"
+        source = sequences[0] if len(names) == 1 else f"zip({', '.join(sequences)}, strict=True)"
         return Code(f"[{code.text} for {', '.join(names)} in {source}]", code.kinds)
 
     def literal(self, node: ArrayLiteral, scope: Scope) -> tuple[Code, str]:

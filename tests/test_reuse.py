@@ -50,3 +50,9 @@ def test_every_inputs_object_has_its_own_tables(tmp_path: Path) -> None:
     assert tables, "this test needs a table among the inputs"
     tables[0][0][0] = -1
     assert vars(model.Inputs()) == vars(fresh) != vars(changed)
+
+
+def test_a_result_that_differs_from_excel_is_marked_in_the_code(tmp_path: Path) -> None:
+    path = build(tmp_path / "book.xlsx", {"S": {"A1": 2, "A2": 3, "B1": "=A1*2", "B2": "=A2*2"}}, wrong={"S!B2": 7})
+    source = project_files(convert(read_workbook(path)))["model.py"]
+    assert "[1 of 2 differ from Excel, see REPORT.md]" in source

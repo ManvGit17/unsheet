@@ -153,10 +153,26 @@ def report(done: Conversion) -> str:
     return "\n".join(lines)
 
 
+def _marked(done: Conversion) -> str:
+    """The model with a remark on each result that differs from Excel's saved answer."""
+    wrong = {(c.sheet, c.row, c.col) for c in done.check.cells if c.status == MISMATCH}
+    lines = done.model.source.split("\n")
+    for place in done.model.places if wrong else ():
+        count = sum((place.sheet, r, c) in wrong for r, c in place.rect.cells())
+        if not count:
+            continue
+        for first, last, keys in done.model.lines:
+            if (place.sheet, place.rect) in keys:
+                spot = next((n for n in range(first - 1, last) if f"  # {place.rect}" in lines[n]), None)
+                if spot is not None:
+                    lines[spot] += f"  [{count} of {place.rect.size} differ from Excel, see REPORT.md]"
+    return "\n".join(lines)
+
+
 def project_files(done: Conversion) -> dict[str, str]:
     """Every file of the output folder, by name."""
     test, answers = test_files(done)
-    code = format_code({"model.py": done.model.source, f"{HELPERS}.py": done.model.helpers, "test_model.py": test})
+    code = format_code({"model.py": _marked(done), f"{HELPERS}.py": done.model.helpers, "test_model.py": test})
     files = {**code, "excel_answers.json": answers, "REPORT.md": report(done) + "\n"}
     if done.model.lists:
         files["inputs.json"] = lists_json(done.model)

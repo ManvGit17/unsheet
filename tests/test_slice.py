@@ -36,7 +36,7 @@ def test_changed_inputs_agree_with_another_engine(tmp_path: Path, name: str) -> 
 
 def test_copied_formulas_become_one_line(tmp_path: Path) -> None:
     done = convert(read_workbook(build(tmp_path / "book.xlsx", sales(500))))
-    assert "revenue = [units * unit_price for units, unit_price in zip(inputs.units, inputs.unit_price)]" in (
+    assert "revenue = [units * unit_price for units, unit_price in zip(inputs.units, inputs.unit_price, strict=True)]" in (
         done.model.source
     )
     assert done.model.logic_lines <= 6
