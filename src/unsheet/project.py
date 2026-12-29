@@ -1,0 +1,185 @@
+"""Assemble the output folder: the code, its data, a test and a report."""
+
+from __future__ import annotations
+
+import json
+import re
+from collections import defaultdict
+from pathlib import Path
+from typing import Any
+
+from .naming import one_line
+from .reader import ErrorValue
+from .runner import HELPERS
+from .verify import MATCH, MISMATCH, UNSUPPORTED, VOLATILE, CellResult, Conversion, format_code
+from .writer import Place, lists_json
+
+FILES = ("model.py", f"{HELPERS}.py", "inputs.json", "test_model.py", "excel_answers.json", "REPORT.md")
+MARK = "rewritten as Python by unsheet"
+
+TEST = '''"""Compares model.py with the answers Excel saved in the workbook. Run: python -m pytest"""
+
+import json
+from pathlib import Path
+
+import pytest
+
+from model import Inputs, calculate
+
+ANSWERS = json.loads(Path(__file__).with_name("excel_answers.json").read_text(encoding="utf-8"))
+RESULTS = calculate(Inputs())
+CELLS = {
+%s
+}
+
+
+def matches(ours, excel):
+    """Numbers to 9 digits, anything else exactly. None means there was nothing to compare."""
+    if excel is None:
+        return True
+    if isinstance(excel, dict):
+        if ours in (float("inf"), float("-inf")):  # too large for Excel, which shows an error
+            return excel["error"] == "#NUM!"
+        return repr(ours) == excel["error"]
+    if isinstance(excel, bool) or isinstance(ours, bool) or isinstance(excel, str):
+        return type(ours) is type(excel) and ours == excel
+    return ours == pytest.approx(excel, rel=1e-9, abs=1e-9)
+
+
+@pytest.mark.parametrize("cells", CELLS)
+def test_matches_excel(cells):
+    ours, excel = CELLS[cells](RESULTS), ANSWERS[cells]
+    wrong = [i for i, (a, b) in enumerate(zip(ours, excel, strict=True)) if not matches(a, b)]
+    assert not wrong, f"{len(wrong)} of {len(excel)} cells differ, first at position {wrong[0]}"
+'''
+
+
+def _picker(place: Place) -> str:
+    path = f"r.{place.path}"
+    if place.item >= 0:
+        return f"[{path}[{place.item}]]"
+    if place.shape == "cell":
+        return f"[{path}]"
+    if place.shape == "grid":
+        return f"[value for row in {path} for value in row]"
+    size = place.rect.size
+    return path if not place.lead else f"{path}[{place.lead}:{place.lead + size}]"
+
+
+def _answer(result: CellResult | None) -> object:
+    if result is None or result.status in (UNSUPPORTED, VOLATILE):
+        return None
+    return {"error": result.saved.code} if isinstance(result.saved, ErrorValue) else result.saved
+
+
+def test_files(done: Conversion) -> tuple[str, str]:
+    """test_model.py and excel_answers.json. The answers stay out of every .py file."""
+    by_cell = {(c.sheet, c.row, c.col): c for c in done.check.cells}
+    answers: dict[str, list[object]] = {}
+    lines = []
+    for place in done.model.places:
+        values = [_answer(by_cell.get((place.sheet, r, c))) for r, c in place.rect.cells()]
+        if all(v is None for v in values):
+            continue
+        key = f"{place.sheet}!{place.rect}"
+        answers[key] = values
+        lines.append(f"    {key!r}: lambda r: {_picker(place)},")
+    return TEST % "\n".join(lines), json.dumps(answers, ensure_ascii=False) + "\n"
+
+
+def _plain(text: str, limit: int = 60) -> str:
+    """Text from the workbook, unable to act as Markdown or HTML."""
+    safe = one_line(text, limit).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return re.sub(r"([\\`*_\[\]|~#!])", r"\\\1", safe)
+
+
+def _show(value: Any) -> str:
+    if isinstance(value, ErrorValue):
+        return value.code
+    if isinstance(value, dict):
+        return str(value.get("e", value.get("u", "")))
+    return _plain(repr(value), 40)
+
+
+def report(done: Conversion) -> str:
+    counts = done.check.counts
+    total = sum(counts.values())
+    name = _plain(Path(done.book.path).name)
+    checked = counts[MATCH] + counts[MISMATCH]
+    lines = [
+        f"# {name}", "",
+        f"{len(done.book.sheets)} sheets, {total:,} formula cells, "
+        f"{done.model.patterns:,} different formulas, {done.model.logic_lines:,} lines of logic.", "",
+        "| Status | Cells | Meaning |", "|---|---:|---|",
+        f"| match | {counts[MATCH]:,} | the Python gives the answer Excel saved |",
+        f"| mismatch | {counts[MISMATCH]:,} | the Python gives something else |",
+        f"| unsupported | {counts[UNSUPPORTED]:,} | not converted, or it depends on a cell that was not |",
+        f"| volatile | {counts[VOLATILE]:,} | depends on today's date or a random number |",
+        f"| **total** | **{total:,}** | |", "",
+        f"{counts[MATCH]:,} of the {checked:,} cells that could be checked match.", "",
+    ]  # fmt: skip
+    if done.check.problem:
+        lines += [f"**The code could not be run:** {_plain(done.check.problem, 200)}", ""]
+    if counts[MISMATCH]:
+        lines += ["## Cells that do not match", "", "| Cell | Excel | Python |", "|---|---|---|"]
+        wrong = [c for c in done.check.cells if c.status == MISMATCH]
+        lines += [f"| {_plain(c.address)} | {_show(c.saved)} | {_show(c.got)} |" for c in wrong[:50]]
+        if len(wrong) > 50:
+            lines.append(f"| … and {len(wrong) - 50:,} more | | |")
+        lines.append("")
+    if counts[UNSUPPORTED]:
+        lines += ["## Cells that were not converted", "",
+                  "Using one of these values raises an error that says why.", "",
+                  "| Reason | Cells | First |", "|---|---:|---|"]  # fmt: skip
+        first: dict[str, CellResult] = {}
+        for cell in done.check.cells:
+            if cell.status == UNSUPPORTED:
+                first.setdefault(cell.reason, cell)
+        for reason, count in done.check.reasons(UNSUPPORTED)[:50]:
+            lines.append(f"| {_plain(reason, 120)} | {count:,} | {_plain(first[reason].address)} |")
+        lines.append("")
+    if done.book.warnings:
+        lines += ["## Notes", "", *(f"- {_plain(w, 200)}" for w in done.book.warnings), ""]
+    where: dict[str, list[Place]] = defaultdict(list)
+    for place in done.model.places:
+        where[place.sheet].append(place)
+    lines += ["## Where each result came from", ""]
+    for sheet, places in where.items():
+        lines += [f"### {_plain(sheet)}", "", "| Cells | Python |", "|---|---|"]
+        lines += [f"| {p.rect} | `{p.path}{f'[{p.item}]' if p.item >= 0 else ''}` |" for p in places[:200]]
+        if len(places) > 200:
+            lines.append(f"| … and {len(places) - 200:,} more | |")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def project_files(done: Conversion) -> dict[str, str]:
+    """Every file of the output folder, by name."""
+    test, answers = test_files(done)
+    code = format_code({"model.py": done.model.source, f"{HELPERS}.py": done.model.helpers, "test_model.py": test})
+    files = {**code, "excel_answers.json": answers, "REPORT.md": report(done) + "\n"}
+    if done.model.lists:
+        files["inputs.json"] = lists_json(done.model)
+    return files
+
+
+def write_project(files: dict[str, str], folder: Path) -> None:
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in FILES:
+        path = folder / name
+        if name in files:
+            path.write_text(files[name], encoding="utf-8", newline="\n")
+        elif path.exists():
+            path.unlink()
+
+
+def is_ours(folder: Path) -> bool:
+    """True when it is safe to write here: a new or empty folder, or one unsheet made before."""
+    if not folder.exists():
+        return True
+    if not folder.is_dir():
+        return False
+    model = folder / "model.py"
+    if model.exists():
+        return MARK in model.read_text(encoding="utf-8", errors="replace")[:500]
+    return not any((folder / name).exists() for name in FILES)
