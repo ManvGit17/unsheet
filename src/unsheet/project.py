@@ -196,6 +196,8 @@ def is_ours(folder: Path) -> bool:
     if not folder.is_dir():
         return False
     model = folder / "model.py"
+    if any((folder / name).is_dir() for name in FILES):
+        return False
     if model.exists():
         return MARK in model.read_text(encoding="utf-8", errors="replace")[:500]
     return not any((folder / name).exists() for name in FILES)

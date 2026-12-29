@@ -56,3 +56,15 @@ def test_a_result_that_differs_from_excel_is_marked_in_the_code(tmp_path: Path) 
     path = build(tmp_path / "book.xlsx", {"S": {"A1": 2, "A2": 3, "B1": "=A1*2", "B2": "=A2*2"}}, wrong={"S!B2": 7})
     source = project_files(convert(read_workbook(path)))["model.py"]
     assert "[1 of 2 differ from Excel, see REPORT.md]" in source
+
+
+def test_a_loop_that_starts_in_a_table_leaves_the_table_alone(tmp_path: Path) -> None:
+    cells: Cells = {"A1": 1, "B1": 2, "C1": 3, "D1": 4, "A2": 2, "B2": 3, "C2": 4, "D2": 5}
+    cells |= {"E1": "=SUM(A1:D1)", "F1": "=SUM(B1:E1)", "G1": "=SUM(C1:F1)", "I1": "=SUM(A1:D2)", "I2": "=SUM(A1:D1)"}
+    done = convert(read_workbook(build(tmp_path / "check.xlsx", {"S": cells})))
+    assert done.check.counts["match"] == 5
+    model = load(tmp_path, {"S": cells})
+    inputs = model.Inputs()
+    before = copy.deepcopy(inputs)
+    assert model.calculate(inputs) == model.calculate(inputs)
+    assert inputs == before

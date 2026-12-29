@@ -158,6 +158,17 @@ def walk(node: Node) -> Iterator[Node]:
         stack.extend(reversed(list(children(current))))
 
 
+MAX_DEPTH = 400  # A1+A2+... is one level for each plus sign. Later steps call themselves once a level.
+
+
+def depth(node: Node) -> int:
+    level, deepest = [node], 0
+    while level:
+        deepest += 1
+        level = [child for parent in level for child in children(parent)]
+    return deepest
+
+
 def rebuild(node: Node, change: Callable[[Node], Node]) -> Node:
     """Apply `change` to every node, children first."""
     match node:
@@ -191,6 +202,8 @@ def copy_key(text: str, row: int, col: int) -> str | None:
     def offset(match: re.Match[str]) -> str:
         if match[1]:
             return match[1]
+        if column_number(match[3]) > MAX_COL or not 1 <= int(match[5]) <= MAX_ROW:
+            return match[0]  # a defined name such as YTD1
         r = match[5] if match[4] else f"[{int(match[5]) - row}]"
         c = match[3].upper() if match[2] else f"[{column_number(match[3]) - col}]"
         return f"\0{r},{c}\0"
@@ -219,6 +232,8 @@ class Parser:
         if found is None:
             try:
                 found = _Scan(self, text, sheet, row, col).whole()
+                if depth(found) > MAX_DEPTH:
+                    found = Unsupported("the formula has too many steps")
             except FormulaError as problem:
                 found = Unsupported(str(problem))
             except RecursionError:

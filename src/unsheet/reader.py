@@ -8,14 +8,17 @@ may only ever look at `constant`; `saved` is the answer key and belongs to the v
 
 from __future__ import annotations
 
+import datetime
 import io
+import math
 import posixpath
 import re
 import zipfile
+import zlib
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import IO, Any
 from xml.etree import ElementTree as ET
 
 MAX_ROW = 1_048_576
@@ -135,7 +138,10 @@ def split_cell_name(name: str) -> tuple[int, int]:
     match = _CELL_NAME.match(name)
     if not match:
         raise WorkbookError(f"bad cell address {name[:20]!r}")
-    return int(match[2]), column_number(match[1])
+    row, col = int(match[2]), column_number(match[1])
+    if not (1 <= row <= MAX_ROW and 1 <= col <= MAX_COL):
+        raise WorkbookError(f"cell address {name[:20]!r} is outside the sheet")
+    return row, col
 
 
 def split_range(text: str) -> tuple[int, int, int, int]:
@@ -156,8 +162,28 @@ def _attr(element: ET.Element, name: str) -> str | None:
     return next((v for k, v in element.attrib.items() if _local(k) == name), None)
 
 
+class _Limited(io.RawIOBase):
+    """Counts the bytes that really come out of the zip, since the sizes in its header can lie."""
+
+    def __init__(self, raw: IO[bytes], package: _Package) -> None:
+        self.raw, self.package = raw, package
+
+    def read(self, size: int = -1) -> bytes:
+        data = self.raw.read(size if size and size > 0 else 1 << 20)
+        self.package.spent += len(data)
+        if self.package.spent > self.package.limit:
+            raise WorkbookError(
+                f"the file unpacks to more than {self.package.limit // 2**20} MB, refusing to open it"
+            )
+        return data
+
+
+_FORBIDDEN = tuple("<!DOCTYPE".encode(code) for code in ("utf-8", "utf-16-le", "utf-16-be"))
+
+
 class _Package:
     def __init__(self, source: str | Path | bytes, limit: int) -> None:
+        self.limit, self.spent = limit, 0
         try:
             self.zip = zipfile.ZipFile(io.BytesIO(source) if isinstance(source, bytes) else source)
         except zipfile.BadZipFile:
@@ -180,10 +206,18 @@ class _Package:
 
     def events(self, part: str, events: tuple[str, ...]) -> Iterator[tuple[str, ET.Element]]:
         with self.zip.open(self.parts[part.lower()]) as raw:
-            if b"<!DOCTYPE" in raw.read(4096):
-                raise WorkbookError("the file contains a document type declaration, refusing to open it")
-        with self.zip.open(self.parts[part.lower()]) as raw:
-            yield from ET.iterparse(raw, events)  # type: ignore[arg-type]
+            stream = _Limited(raw, self)
+            parser: ET.XMLPullParser[ET.Element] = ET.XMLPullParser(events)  # type: ignore[arg-type]
+            chunk, tail = stream.read(1 << 18), b""
+            while chunk:
+                if any(word in tail + chunk for word in _FORBIDDEN):
+                    raise WorkbookError("the file contains a document type declaration, refusing to open it")
+                tail = chunk[-20:]
+                parser.feed(chunk)
+                yield from parser.read_events()  # type: ignore[misc]
+                chunk = stream.read(1 << 18)
+            parser.close()
+            yield from parser.read_events()  # type: ignore[misc]
 
     def tree(self, part: str) -> ET.Element | None:
         if not self.has(part):
@@ -211,6 +245,8 @@ class _Package:
 
 def _number(text: str) -> float | int:
     value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("not a number Excel can hold")
     if value.is_integer() and abs(value) < 2**53:
         return int(value)
     return value
@@ -221,11 +257,15 @@ def _value(kind: str, text: str | None, strings: list[str]) -> Value:
         return "" if kind == "str" else None
     if kind == "s":
         index = int(text)
-        return strings[index] if index < len(strings) else ""
+        return strings[index] if 0 <= index < len(strings) else ""
     if kind == "b":
         return text.strip() in ("1", "true")
     if kind == "e":
         return ErrorValue(text.strip())
+    if kind == "d":
+        day = datetime.datetime.fromisoformat(text.strip()).replace(tzinfo=None)
+        serial = (day - datetime.datetime(1899, 12, 30)) / datetime.timedelta(days=1)
+        return _number(str(serial if serial >= 61 else serial - 1))  # Excel believes 1900 was a leap year
     if kind in ("str", "inlineStr"):
         return _unescape(text)
     text = text.strip()
@@ -238,7 +278,9 @@ _ESCAPED = re.compile(r"_x([0-9A-Fa-f]{4})_")
 def _unescape(text: str) -> str:
     if "_x" not in text:
         return text
-    return _ESCAPED.sub(lambda m: chr(int(m[1], 16)), text)
+    text = _ESCAPED.sub(lambda m: chr(int(m[1], 16)), text)
+    # Two halves make one character. A half on its own cannot be written to a file.
+    return text.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
 def _rich_text(element: ET.Element) -> str:
@@ -325,9 +367,11 @@ def _read_sheet(
             row, col = split_cell_name(address)
         else:
             col += 1
+            if not (1 <= row <= MAX_ROW and col <= MAX_COL):
+                raise WorkbookError("a cell is outside the sheet")
         kind = element.get("t", "n")
         style = int(element.get("s") or 0)
-        cell = Cell(row, col, number_format=formats[style] if style < len(formats) else "")
+        cell = Cell(row, col, number_format=formats[style] if 0 <= style < len(formats) else "")
         raw: str | None = None
         formula: ET.Element | None = None
         for child in element:
@@ -356,6 +400,8 @@ def _read_sheet(
                 index = formula.get("si", "")
                 if text:
                     shared[index] = (text, (row, col))
+                elif index in shared:  # at once, since a later formula may use the same number again
+                    cell.formula, cell.origin = shared[index]
                 else:
                     pending.append((cell, index))
             elif formula_kind == "array":
@@ -389,6 +435,8 @@ def _mark_array_members(sheet: Sheet) -> None:
     for owner in [c for c in sheet.cells.values() if c.array]:
         assert owner.array is not None
         r0, c0, r1, c1 = owner.array
+        if (r1 - r0 + 1) * (c1 - c0 + 1) > MAX_ROW:
+            raise WorkbookError("an array formula covers too many cells")
         for r in range(r0, r1 + 1):
             for c in range(c0, c1 + 1):
                 if (r, c) == (owner.row, owner.col):
@@ -456,7 +504,7 @@ def read_workbook(source: str | Path | bytes, *, limit: int = MAX_UNCOMPRESSED) 
     try:
         package = _Package(source, limit)
         _read_into(package, book)
-    except (ET.ParseError, zipfile.BadZipFile, KeyError, ValueError) as problem:
+    except (ET.ParseError, zipfile.BadZipFile, KeyError, EOFError, ValueError, OverflowError, zlib.error) as problem:
         raise WorkbookError(f"the file is damaged ({type(problem).__name__})") from problem
     except (NotImplementedError, RuntimeError) as problem:
         raise WorkbookError("the file is encrypted or uses an unknown compression method") from problem
@@ -485,6 +533,8 @@ def _read_into(package: _Package, book: Workbook) -> None:
         elif tag == "sheets":
             for entry in section:
                 name = entry.get("name", "")
+                if name.lower() in (tab.lower() for tab in tabs):
+                    raise WorkbookError("two sheets have the same name")
                 tabs.append(name)
                 kind, target = relations.get(_attr(entry, "id") or "", ("", ""))
                 if kind != "worksheet" or not package.has(target):
@@ -505,5 +555,5 @@ def _read_into(package: _Package, book: Workbook) -> None:
         elif tag == "definedNames":
             for entry in section:
                 local = entry.get("localSheetId")
-                scope = tabs[int(local)] if local and int(local) < len(tabs) else None
+                scope = tabs[int(local)] if local and 0 <= int(local) < len(tabs) else None
                 book.names.append(DefinedName(entry.get("name", ""), entry.text or "", scope))

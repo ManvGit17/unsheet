@@ -427,7 +427,10 @@ def plan_inputs(sheet: Sheet, wanted: Iterable[Use]) -> list[Rect]:
             same = len({kind(at) for at in values}) == 1
             dense = len(values) * 2 >= tight.size
             solid = dense and tight.height > 1 and tight.width > 1 and all(free(at) for at in tight.cells())
-            if same and solid and not rects[rect]:
+            if tight.size > 2_000_000 and not dense:  # far apart: only what is there
+                for r, c in values:
+                    lines[DOWN, c].append((r, r))
+            elif same and solid and not rects[rect]:
                 take(tight)
             else:
                 add_lines(rect, rects[rect] or DOWN if rect.height >= rect.width else ACROSS)

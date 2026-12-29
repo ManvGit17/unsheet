@@ -6,7 +6,7 @@ browser, which is already a sandbox. It imports nothing from unsheet.
 
 from __future__ import annotations
 
-import importlib
+import importlib.util
 import json
 import math
 import sys
@@ -102,17 +102,25 @@ def run_sources(source: str, helper_source: str, lists: str, job: dict[str, Any]
     return run(model, helpers, job, "model.py")
 
 
+def load(folder: Path, name: str) -> Any:
+    """Import one file by its path, so that no other file in the folder can take the place of a library."""
+    spec = importlib.util.spec_from_file_location(name, folder / f"{name}.py")
+    assert spec and spec.loader
+    module = sys.modules[name] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 def main() -> None:
     folder, job_file, out_file = (Path(p) for p in sys.argv[1:4])
     sys.setrecursionlimit(5000)
-    sys.path.insert(0, str(folder))
     job = json.loads(job_file.read_text(encoding="utf-8"))
     try:
         helpers: Any = None
         if (folder / f"{HELPERS}.py").exists():
-            helpers = importlib.import_module(HELPERS)
+            helpers = load(folder, HELPERS)
             silence_volatile(helpers)
-        model = importlib.import_module("model")
+        model = load(folder, "model")
         answer = run(model, helpers, job, "model.py")
     except Exception as problem:
         answer = {"crash": 0, "message": f"{type(problem).__name__}: {problem}"[:300]}

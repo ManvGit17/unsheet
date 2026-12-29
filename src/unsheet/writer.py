@@ -190,6 +190,7 @@ class ModelWriter:
         nested = len(input_sheets) > 1
         for region in input_regions:
             region.path = f"inputs.{self.tabs[region.sheet]}.{region.name}" if nested else f"inputs.{region.name}"
+        self._separate_sheets()
         body: list[str] = []
         marks: list[tuple[int, int, list[Key]]] = []
         single = len(self.stages) == 1
@@ -233,6 +234,23 @@ class ModelWriter:
             [(a + shift, b + shift, keys) for a, b, keys in marks],
             self.need_split, logic, self.patterns, len(input_regions),
         )  # fmt: skip
+
+    def _separate_sheets(self) -> None:
+        """Names are unique on one sheet, but sheets that need each other share one function."""
+        for stage in self.stages:
+            regions = [self.region[id(b)] for step in stage.steps for b in step.everything()]
+            owners = {id(o): o for r in regions for o in [r.inside[0] if r.inside else r]}.values()
+            taken: set[str] = {r.name for r in owners}
+            seen: set[str] = set()
+            for region in owners:
+                if region.name in seen:
+                    base = name = f"{self.tabs.get(region.sheet) or 'other'}_{region.name}"
+                    number = 2
+                    while name in taken:
+                        name, number = f"{base}_{number}", number + 1
+                    region.name = name
+                    taken.add(name)
+                seen.add(region.name)
 
     def _enter(self, stage: int) -> None:
         """Results of this function are read by name, those of earlier ones through their object."""
@@ -498,7 +516,7 @@ class ModelWriter:
             text = f"[None] * {step.size}" + (f" + {seeds.text}" if lead else "")
             return [f"{region.name}: list[Any] = {text}"]
         # The loop appends to this list, so it must not be the input or earlier result itself.
-        whole = re.fullmatch(r"[\w.]+", seeds.text)
+        whole = re.fullmatch(r"[\w.]+(\[-?\w+\])*", seeds.text)
         return [f"{region.name} = {seeds.text}.copy()" if whole else f"{region.name} = {seeds.text}"]
 
     def _loop_body(self, step: Step, members: dict[int, Region]) -> tuple[list[str], list[str]]:

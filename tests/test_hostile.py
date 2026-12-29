@@ -1,0 +1,161 @@
+"""Damaged and hostile workbooks: a clear error or a correct answer, never a traceback or a wrong number."""
+
+import re
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+from unsheet.project import project_files
+from unsheet.reader import WorkbookError, read_workbook
+from unsheet.verify import MATCH, UNSUPPORTED, convert, same
+
+from .workbooks import Cells, build
+
+SHEET = "xl/worksheets/sheet1.xml"
+
+
+def patched(tmp_path: Path, cells: Cells, changes: dict[str, tuple[str, str]]) -> Path:
+    """A workbook with some of its XML replaced."""
+    source = build(tmp_path / "good.xlsx", {"S": cells})
+    path = tmp_path / "bad.xlsx"
+    with zipfile.ZipFile(source) as old, zipfile.ZipFile(path, "w") as new:
+        for name in old.namelist():
+            data = old.read(name).decode()
+            if name in changes:
+                before, after = changes[name]
+                assert re.search(before, data), data[:2000]
+                data = re.sub(before, after, data, count=1)
+            new.writestr(name, data)
+    return path
+
+
+def test_defined_names_that_look_like_cells_are_not_copies(tmp_path: Path) -> None:
+    cells: Cells = {"A1": 2, "A2": 3, "D1": 10, "D2": 100, "B1": "=YTD_1*A1", "B2": "=YTD_2*A2"}
+    names = {"YTD_1": "S!$D$1", "YTD_2": "S!$D$2"}
+    source = build(tmp_path / "good.xlsx", {"S": cells}, answers={"S!B1": 20, "S!B2": 300}, names=names)
+    path = tmp_path / "names.xlsx"
+    with zipfile.ZipFile(source) as old, zipfile.ZipFile(path, "w") as new:  # the library refuses YTD1, Excel allows it
+        for name in old.namelist():
+            new.writestr(name, old.read(name).replace(b"YTD_", b"YTD"))
+    done = convert(read_workbook(path))
+    assert len(done.check.cells) == 2
+    assert done.check.counts[MATCH] == 2
+
+
+def test_typed_in_values_of_a_huge_range_are_kept(tmp_path: Path) -> None:
+    cells: Cells = {"A1": 1, "B2": 2, "C3": 4, "D600000": 8, "F1": "=SUM(A1:D600000)"}
+    done = convert(read_workbook(build(tmp_path / "b.xlsx", {"S": cells}, answers={"S!F1": 15})))
+    assert done.check.counts[MATCH] == 1
+
+
+@pytest.mark.parametrize("terms", [390, 1500])
+def test_very_long_formulas(tmp_path: Path, terms: int) -> None:
+    formula = "=" + "+".join(["A1"] * terms)
+    done = convert(read_workbook(build(tmp_path / "b.xlsx", {"S": {"A1": 2, "B1": formula}}, answers={"S!B1": 2 * terms})))
+    assert done.check.counts[MATCH if terms == 390 else UNSUPPORTED] == 1
+
+
+def test_numbers_that_are_not_finite_never_match() -> None:
+    assert not same(float("inf"), 5) and not same(5, float("inf")) and not same(float("nan"), float("nan"))
+
+
+def test_a_shared_formula_number_used_twice(tmp_path: Path) -> None:
+    cells: Cells = {"A1": 1, "A2": 2, "A3": 3, "A4": 4, "B1": "=A1*2", "B2": "=A2*2", "B3": "=A3*5", "B4": "=A4*5"}
+    path = tmp_path / "shared.xlsx"
+    source = build(tmp_path / "good.xlsx", {"S": cells})
+    with zipfile.ZipFile(source) as old, zipfile.ZipFile(path, "w") as new:
+        for name in old.namelist():
+            data = old.read(name).decode()
+            if name == SHEET:
+                data = data.replace("<f>A1*2</f>", '<f t="shared" ref="B1:B2" si="0">A1*2</f>')
+                data = data.replace("<f>A2*2</f>", '<f t="shared" si="0"/>')
+                data = data.replace("<f>A3*5</f>", '<f t="shared" ref="B3:B4" si="0">A3*5</f>')
+                data = data.replace("<f>A4*5</f>", '<f t="shared" si="0"/>')
+            new.writestr(name, data)
+    assert convert(read_workbook(path)).check.counts[MATCH] == 4
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {SHEET: ('r="A1"', 'r="A99999999"')},
+        {SHEET: ('r="A1"', 'r="ZZZ1"')},
+        {SHEET: ('<row r="1"', '<row r="-4"')},
+        {"xl/workbook.xml": ("<sheets>", '<sheets><sheet name="S" sheetId="9" r:id="rId1"/>')},
+    ],
+)  # fmt: skip
+def test_impossible_files_give_a_clear_error(tmp_path: Path, change: dict[str, tuple[str, str]]) -> None:
+    cells: Cells = {"A1": 5, "B1": "=A1+1"}
+    if "<row" in str(change):
+        change = {SHEET: ('<row r="1"[^>]*><c r="A1"', '<row r="-4"><c')}
+    with pytest.raises(WorkbookError):
+        read_workbook(patched(tmp_path, cells, change))
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {SHEET: ('r="A1"', 'r="A1" s="-5"')},
+        {SHEET: ("<v>5</v>", "<v>1e999</v>")},
+        {SHEET: ("<v>5</v>", "<v>nan</v>")},
+        {"xl/workbook.xml": ("</sheets>", '</sheets><definedNames><definedName name="x" localSheetId="-9">S!A1</definedName></definedNames>')},
+    ],
+)  # fmt: skip
+def test_odd_values_do_not_stop_the_conversion(tmp_path: Path, change: dict[str, tuple[str, str]]) -> None:
+    done = convert(read_workbook(patched(tmp_path, {"A1": 5, "B1": "=A1+1"}, change)))
+    assert not done.check.problem and sum(done.check.counts.values()) == 1
+
+
+def test_half_a_character_can_be_written(tmp_path: Path) -> None:
+    done = convert(read_workbook(build(tmp_path / "b.xlsx", {"S": {"A1": "x_xD800_", "B1": '=A1&"y"'}}, answers={"S!B1": "?"})))
+    for text in project_files(done).values():
+        text.encode()
+
+
+def test_damaged_compression(tmp_path: Path) -> None:
+    data = bytearray(build(tmp_path / "b.xlsx", {"S": {f"A{r}": r * 7919 for r in range(1, 400)}}).read_bytes())
+    with zipfile.ZipFile(tmp_path / "b.xlsx") as archive:
+        start = archive.getinfo(SHEET).header_offset + 80
+    data[start : start + 60] = b"\xff" * 60
+    with pytest.raises(WorkbookError):
+        read_workbook(bytes(data))
+
+
+def test_two_sheets_in_one_loop(tmp_path: Path) -> None:
+    sheets: dict[str, Cells] = {"A": {"A1": 5}, "C": {"B1": 2, "B2": "=A!A1"}}
+    sheets["A"] |= {f"B{r}": f"=C!B{r}+1" for r in range(2, 13)}
+    sheets["C"] |= {f"B{r}": f"=A!B{r - 1}*0.5" for r in range(3, 13)}
+    done = convert(read_workbook(build(tmp_path / "b.xlsx", sheets)))
+    assert done.check.counts[MATCH] == 22
+
+
+def test_two_sheets_in_a_circle_leave_other_cells_alone(tmp_path: Path) -> None:
+    sheets: dict[str, Cells] = {"T": {"A1": "=U!A1", "B1": "=1+1"}, "U": {"A1": "=T!A1"}}
+    answers = {"T!A1": 0, "U!A1": 0, "T!B1": 2}
+    done = convert(read_workbook(build(tmp_path / "b.xlsx", sheets, answers=answers)))
+    assert (done.check.counts[MATCH], done.check.counts[UNSUPPORTED]) == (1, 2)
+
+
+def test_iso_dates_are_numbers(tmp_path: Path) -> None:
+    change = {SHEET: ('<c r="A1"[^>]*><v>5</v>', '<c r="A1" t="d"><v>2020-01-02T12:00:00</v>')}
+    assert read_workbook(patched(tmp_path, {"A1": 5}, change)).sheets[0].cells[1, 1].constant == 43832.5
+
+
+@pytest.mark.parametrize("comment", ["", "<!--" + "x" * 5000 + "-->", "<!--" + "x" * (2**18 - 5) + "-->"])
+def test_document_types_are_refused_wherever_they_hide(tmp_path: Path, comment: str) -> None:
+    change = {SHEET: ("<worksheet", f'{comment}<!DOCTYPE w [<!ENTITY e "7">]><worksheet')}
+    with pytest.raises(WorkbookError, match="document type"):
+        read_workbook(patched(tmp_path, {"A1": 5}, change))
+
+
+def test_a_file_in_the_folder_cannot_replace_a_library(tmp_path: Path) -> None:
+    folder = tmp_path / "out"
+    folder.mkdir()
+    (folder / "dataclasses.py").write_text(f"open({str(tmp_path / 'ran')!r}, 'w')\nraise SystemExit\n")
+    (folder / "model.py").write_text("from dataclasses import dataclass\nvalue = 3\n")
+    code = "import sys, pathlib; from unsheet.runner import load; print(load(pathlib.Path(sys.argv[1]), 'model').value)"
+    done = subprocess.run([sys.executable, "-c", code, str(folder)], capture_output=True, text=True, timeout=60)
+    assert done.stdout.strip() == "3" and not (tmp_path / "ran").exists()

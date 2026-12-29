@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -70,6 +71,8 @@ def same(saved: Value, got: Any) -> bool:
         return isinstance(saved, bool) and isinstance(got, bool) and saved == got
     if isinstance(saved, (int, float)):
         if not isinstance(got, (int, float)):
+            return False
+        if not (math.isfinite(saved) and math.isfinite(got)):
             return False
         gap = abs(saved - got)
         return gap <= TOLERANCE or gap <= TOLERANCE * max(abs(saved), abs(got))
