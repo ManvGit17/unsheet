@@ -277,7 +277,7 @@ class ModelWriter:
                  "Change a value in Inputs and call calculate() to get new results.", '"""', "",
                  "from __future__ import annotations", ""]  # fmt: skip
         if self.lists:
-            lines += ["import json"]
+            lines += ["import copy", "import json"]
         lines += ["from dataclasses import dataclass" + (", field" if "field(" in "\n".join(classes) or self.lists else "")]
         if self.lists:
             lines += ["from pathlib import Path"]
@@ -296,7 +296,7 @@ class ModelWriter:
                       f"LISTS = {reader.replace('text', 'LISTS_TEXT')}", "", "",
                       "def saved_list(name: str) -> Any:",
                       '    """A long list of typed-in values, kept in inputs.json."""',
-                      "    return field(default_factory=lambda: LISTS[name])"]  # fmt: skip
+                      "    return field(default_factory=lambda: copy.deepcopy(LISTS[name]))"]  # fmt: skip
         return lines + classes
 
     def _input_line(self, region: Region, helpers: list[str]) -> str:
@@ -497,7 +497,9 @@ class ModelWriter:
             self.any_used = True
             text = f"[None] * {step.size}" + (f" + {seeds.text}" if lead else "")
             return [f"{region.name}: list[Any] = {text}"]
-        return [f"{region.name} = {seeds.text}"]
+        # The loop appends to this list, so it must not be the input or earlier result itself.
+        whole = re.fullmatch(r"[\w.]+", seeds.text)
+        return [f"{region.name} = {seeds.text}.copy()" if whole else f"{region.name} = {seeds.text}"]
 
     def _loop_body(self, step: Step, members: dict[int, Region]) -> tuple[list[str], list[str]]:
         w = self.w

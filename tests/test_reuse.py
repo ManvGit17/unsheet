@@ -1,0 +1,52 @@
+"""The generated code is used again and again, so one calculation must not disturb the next."""
+
+import copy
+import importlib.util
+import sys
+from pathlib import Path
+from types import ModuleType
+
+from unsheet.project import project_files, write_project
+from unsheet.reader import read_workbook
+from unsheet.verify import convert
+
+from .workbooks import Cells, build
+
+
+def load(tmp_path: Path, sheets: dict[str, Cells]) -> ModuleType:
+    folder = tmp_path / "out"
+    write_project(project_files(convert(read_workbook(build(tmp_path / "book.xlsx", sheets)))), folder)
+    sys.path.insert(0, str(folder))
+    try:
+        sys.modules.pop("excel_functions", None)
+        spec = importlib.util.spec_from_file_location("model", folder / "model.py")
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["model"] = module
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        sys.path.remove(str(folder))
+
+
+def test_calculating_twice_gives_the_same_answer(tmp_path: Path) -> None:
+    """The first months are typed in and the rest continue them, so the list starts as a copy of an input."""
+    cells: Cells = {"A1": "Sales", "B1": 100, "C1": 110, "D1": 125, "A2": "Growth", "B2": 0.1}
+    cells |= {f"{c}1": f"=SUM({a}1:{b}1)/3*(1+$B$2)" for a, b, c in ("BDE", "CEF", "DFG", "EGH")}
+    model = load(tmp_path, {"Plan": cells})
+    inputs = model.Inputs()
+    before = copy.deepcopy(inputs)
+    first = model.calculate(inputs)
+    assert inputs == before
+    assert model.calculate(inputs) == first == model.calculate(model.Inputs())
+
+
+def test_every_inputs_object_has_its_own_tables(tmp_path: Path) -> None:
+    cells: Cells = {f"{c}{r}": r * 10 + ord(c) for c in "ABCDEFGH" for r in range(1, 30)}
+    cells |= {f"J{r}": f"=VLOOKUP(A{r},A1:H29,8,FALSE)*SUMPRODUCT($A$1:$H$29,$A$1:$H$29)" for r in range(1, 4)}
+    model = load(tmp_path, {"Data": cells})
+    changed, fresh = model.Inputs(), model.Inputs()
+    tables = [v for v in vars(changed).values() if isinstance(v, list) and isinstance(v[0], list)]
+    assert tables, "this test needs a table among the inputs"
+    tables[0][0][0] = -1
+    assert vars(model.Inputs()) == vars(fresh) != vars(changed)
