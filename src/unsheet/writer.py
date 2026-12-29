@@ -77,6 +77,7 @@ class ModelWriter:
             self.sheets[sheet.name] = sheet
         self.layout = Layout(self.sheets)
         self.w = Expressions(self.layout)
+        self.w.sheets = self.sheets
         self.region: dict[int, Region] = {}
         self.need_split: set[Key] = set()
         self.lists: dict[str, list[object]] = {}

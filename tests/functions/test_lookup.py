@@ -173,6 +173,7 @@ def shop(rows: int = 12) -> dict[str, Any]:
 # One formula per case, copied down D2:D13 of Orders. The text must appear in the code.
 COPIED = {
     "=VLOOKUP(A2,Prices!$A$2:$D$9,3,FALSE)*B2": "lookup_exact(product, inputs.prices.product, inputs.prices.price)",
+    "=VLOOKUP(A2,Prices!A:D,4,0)": "lookup_exact(product, inputs.prices.product",
     "=INDEX(Prices!$C$2:$C$9,MATCH(A2,Prices!$A$2:$A$9,0))": "lookup_exact(product, inputs.prices.product, inputs.prices.price)",
     "=INDEX(Prices!C:C,MATCH(A2,Prices!A:A,0))": "lookup_exact(product",
     "=INDEX(Prices!$A$2:$D$9,MATCH(A2,Prices!$A$2:$A$9,0),3)": "lookup_exact(product",
@@ -186,6 +187,7 @@ COPIED = {
     "=OFFSET(Prices!$C$2,B2,0)": "offset_item(",
     "=SUM(OFFSET($B$2,0,0,ROW()-1,1))": "[:i",
     "=OFFSET(Prices!$A$1,1,2)+OFFSET(B2,0,0)": "+ units",
+    "=INDIRECT(\"Prices!C3\")*B2": "inputs.prices.item_1_price * units",
     "=CHOOSE(MOD(B2,3)+1,B2,B2*2,5)": "choose_value(",
     "=LOOKUP(B2,Prices!$C$2:$C$9)": "lookup_nearest(",
     "=SUM(INDEX(Prices!$B$2:$C$9,0,2))": "sum(inputs.price)",

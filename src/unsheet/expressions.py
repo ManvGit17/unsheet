@@ -6,6 +6,7 @@ prove it gives Excel's answer, and call a small helper when they do not.
 
 from __future__ import annotations
 
+import keyword
 from collections.abc import Callable
 
 from .functions import REGISTRY
@@ -28,7 +29,7 @@ from .layout import (
     Region,
     T,
 )  # fmt: skip
-from .naming import element_name
+from .naming import element_name, find_label, snake
 from .parser import (
     ArrayLiteral,
     Binary,
@@ -49,7 +50,7 @@ from .parser import (
     walk,
 )  # fmt: skip
 from .patterns import ACROSS, DOWN, Block, Rect, place, rect_at
-from .reader import MAX_COL, MAX_ROW
+from .reader import MAX_COL, MAX_ROW, Sheet
 
 ERROR_NAMES = {
     "#NULL!": "NULL", "#DIV/0!": "DIV0", "#VALUE!": "VALUE", "#REF!": "REF", "#NAME?": "NAME",
@@ -154,12 +155,12 @@ class LineScope(Scope):
     def taken(self) -> set[str]:
         return set(self.iterators.values())
 
-    def variable(self, sequence: str, region: Region | None, fallback: str) -> str:
+    def variable(self, sequence: str, region: Region | None, fallback: str, line: Rect | None = None) -> str:
         found = self.iterators.get(sequence)
         if found:
             return found
         used = self.taken()
-        name = self.w.item_name(region, used) if region else self.w.fresh(fallback, used)
+        name = self.w.item_name(region, used, line) if region else self.w.fresh(fallback, used)
         self.iterators[sequence] = name
         return name
 
@@ -205,7 +206,7 @@ class LineScope(Scope):
             return Code("None", K, blank=True)
         region = self.region_at(sheet, rect)
         assert region is not None
-        name = self.variable(code.text, region, "value")
+        name = self.variable(code.text, region, "value", rect)
         return Code(name, code.kinds, exact=region.is_input)
 
     def intersect(self, node: Range) -> Code:
@@ -569,6 +570,8 @@ class Expressions:
         self.arrays = False  # True inside an array formula
         self.reach: tuple[int, int] | None = None  # where to cut whole columns, instead of at the sheet's end
         self.bound: dict[Node, Code] = {}
+        self.sheets: dict[str, Sheet] = {}
+        self.labels: dict[tuple[str, Rect], str] = {}
 
     def fresh(self, name: str, used: set[str]) -> str:
         """A variable name that hides nothing."""
@@ -577,9 +580,15 @@ class Expressions:
             name, count = f"{base}_{count}", count + 1
         return name
 
-    def item_name(self, region: Region, used: set[str]) -> str:
+    def item_name(self, region: Region, used: set[str], line: Rect | None = None) -> str:
         """What to call one item of a list: `price` for prices, or `each_price` when that is taken."""
         name = element_name(region.name, is_input=region.is_input)
+        if line and region.shape == "grid" and line.size > 1:  # one row or column of a table: use its own label
+            key = region.sheet, line
+            if key not in self.labels:
+                self.labels[key] = snake(find_label(self.sheets[region.sheet], line, DOWN if line.width == 1 else ACROSS))
+            if self.labels[key].isidentifier() and not keyword.iskeyword(self.labels[key]):
+                name = self.labels[key]
         if name in self.reserved or name in used:
             name = f"each_{region.name}"
         return self.fresh(name, used)
