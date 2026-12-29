@@ -17,6 +17,7 @@ from . import specials  # noqa: F401  (registers the plain-Python writers)
 from .expressions import ERROR_NAMES, Expressions, GridScope, LineScope, LoopScope, Scope
 from .functions import helper_names, helper_source
 from .layout import ATOM, B, Code, E, K, Layout, N, Region, T, kind_of
+from .lookups import resolve_references
 from .naming import BUILTINS, class_name, name_regions, one_line, sheet_names, snake
 from .parser import Binary, FormulaError, Node, Parser, Unsupported, walk
 from .patterns import DOWN, Block, Rect, Step, Use, find_blocks, order_blocks, plan_inputs, tidy, uses
@@ -534,7 +535,7 @@ def _parse_all(book: Workbook) -> tuple[dict[str, dict[tuple[int, int], tuple[in
             parsed = parser.parse(cell.formula, sheet.name, row, col)
             known = seen.get(id(parsed))
             if known is None:
-                tree = _short(parsed)
+                tree = _short(resolve_references(parsed, sheet.name, row, col, parser))
                 # Keeping `parsed` here keeps its id from being used again.
                 known = seen[id(parsed)] = parsed, tree
                 numbered[id(tree)] = numbers.setdefault(tree, len(numbers))
