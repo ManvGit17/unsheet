@@ -10,6 +10,7 @@ Every function here and in the other files of this folder follows the same rules
 
 from __future__ import annotations
 
+import datetime
 import json
 import math
 import re
@@ -93,10 +94,47 @@ def num(value: Any) -> Any:
     if value is None:
         return 0
     if isinstance(value, str):
-        return text_to_number(value)
+        number = text_to_number(value)
+        if isinstance(number, ExcelError):
+            return date_text_to_number(value)
+        return number
     if isinstance(value, list):
         return num(first(value))
     return value
+
+
+DATE_TEXTS = ("%m/%d/%Y", "%m/%d/%y", "%Y/%m/%d", "%d/%b/%Y", "%d/%b/%y", "%d %b %Y", "%d %B %Y",
+              "%B %d, %Y", "%b %d, %Y", "%b/%y", "%b/%Y")  # fmt: skip
+MONTH = "(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]{0,6}"
+DATE_SHAPE = re.compile(
+    rf"\d{{1,4}}[-/ ](?:\d{{1,2}}|{MONTH})[-/ ]\d{{1,4}}|{MONTH}[-/ ]\d{{1,4}}(?:, ?\d{{4}})?"
+    r"|\d{1,2}(?::\d\d){1,2}(?: ?[ap]m)?",
+    re.IGNORECASE,
+)
+TIME_TEXTS = ("%H:%M", "%H:%M:%S", "%I:%M %p", "%I:%M:%S %p")
+
+
+def date_text_to_number(value: str) -> Any:
+    """Excel also reads texts such as "1/31/2001" and "14:30" as numbers when it calculates with them."""
+    words = value.strip()
+    if not DATE_SHAPE.fullmatch(words):
+        return VALUE
+    for form in DATE_TEXTS:
+        try:
+            day = datetime.datetime.strptime(words.replace("-", "/"), form)
+        except ValueError:
+            continue
+        year = day.year + (100 if "%y" in form and 1900 < day.year < 1930 else 0)
+        year -= 100 if "%y" in form and year >= 2030 else 0
+        serial = (day.replace(year=year) - datetime.datetime(1899, 12, 30)).days if year >= 1900 else 0
+        return VALUE if serial < 2 else serial if serial > 60 else serial - 1
+    for form in TIME_TEXTS:
+        try:
+            time = datetime.datetime.strptime(words.upper(), form)
+        except ValueError:
+            continue
+        return (time.hour * 3600 + time.minute * 60 + time.second) / 86400
+    return VALUE
 
 
 def text(value: Any) -> Any:

@@ -71,6 +71,8 @@ def write_iferror(w: Expressions, call: Call, scope: Scope) -> Code:
 def write_and(w: Expressions, call: Call, scope: Scope) -> Code | None:
     if not call.args or any(isinstance(a, (Range, Ref)) or a in w.bound for a in call.args):
         return None
+    if any(w.spreads(a) for a in call.args):
+        return None
     codes = [w.write(a, scope) for a in call.args]
     if any(c.kinds != B for c in codes):
         return None
@@ -183,17 +185,39 @@ def write_concatenate(w: Expressions, call: Call, scope: Scope) -> Code:
 
 
 @special("SUMPRODUCT")
-def write_sumproduct(w: Expressions, call: Call, scope: Scope) -> Code | None:
+def write_sumproduct(w: Expressions, call: Call, scope: Scope) -> Code:
     """SUMPRODUCT works cell by cell even outside an array formula."""
     code = _plain_sumproduct(w, call, scope)
-    entry = REGISTRY.get("SUMPRODUCT")
-    if code is not None or entry is None:
+    if code is not None:
         return code
+    return _cell_by_cell(w, call, scope)
+
+
+def _cell_by_cell(w: Expressions, call: Call, scope: Scope) -> Code:
     saved, w.arrays = w.arrays, True
     try:
-        return w.helper_call(call, entry, scope)
+        return w.helper_call(call, REGISTRY[call.name], scope)
     finally:
         w.arrays = saved
+
+
+@special("AGGREGATE")
+def write_aggregate(w: Expressions, call: Call, scope: Scope) -> Code | None:
+    """Functions 14 to 19 work through their argument cell by cell, as in AGGREGATE(14, 6, A1:A9/B1:B9, 1)."""
+    number = call.args[0] if call.args else None
+    return _cell_by_cell(w, call, scope) if isinstance(number, Number) and 14 <= number.value < 20 else None
+
+
+@special("COUNTBLANK")
+def write_countblank(w: Expressions, call: Call, scope: Scope) -> Code | None:
+    """A whole column also has the empty cells below the last used row."""
+    _count(call, 1, 1)
+    target = call.args[0]
+    if not isinstance(target, Range):
+        return None
+    code = w.helper_call(call, REGISTRY["COUNTBLANK"], scope)
+    beyond = scope.rect(target).size - scope.clipped(target).size
+    return Code(f"{code.text} + {beyond}", code.kinds, ADD) if beyond else code
 
 
 def _plain_sumproduct(w: Expressions, call: Call, scope: Scope) -> Code | None:

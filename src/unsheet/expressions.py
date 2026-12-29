@@ -748,6 +748,8 @@ class Expressions:
                 code = self.write(arg, scope)
                 clean = clean and not code.kinds & (E if entry.takes_text else E | T)
                 args.append(code.text)
+            elif kind == "values" and isinstance(arg, Missing):
+                args.append("0")
             elif kind == "values":
                 pieces = self.values(arg, scope)
                 # Text written straight into the call is converted, which can fail; text in cells is skipped.
@@ -774,7 +776,7 @@ class Expressions:
             return [(Code(c.text, c.kinds, c.binds, rows=c.rows), is_list) for c, is_list in scope.values(node)]
         if isinstance(node, Union):
             return [piece for part in node.parts for piece in self.values(part, scope)]
-        if isinstance(node, ArrayLiteral) or (self.arrays and self.leaves(node)):
+        if isinstance(node, ArrayLiteral) or self.spreads(node) or self.gives_array(node):
             code, form = self.array(node, scope)
             return [(Code(code.text, code.kinds, rows=form == "table"), True)]
         code = self.write(node, scope)
@@ -791,7 +793,7 @@ class Expressions:
                 kinds |= part.kinds
             joined = Code(f"[{', '.join('*' + p.text for p in parts)}]", kinds)
             return joined if how == "line" else Code(f"[{joined.text}]", kinds)
-        if isinstance(node, ArrayLiteral) or (self.arrays and self.leaves(node)):
+        if isinstance(node, ArrayLiteral) or self.spreads(node) or self.gives_array(node):
             code, form = self.array(node, scope)
             if how == "table":
                 if form == "row":
@@ -810,6 +812,11 @@ class Expressions:
             return False
         entry = REGISTRY.get(node.name)
         return entry is not None and "A" in entry.returns
+
+    def spreads(self, node: Node) -> bool:
+        """Is this worked out cell by cell? Always so in an array formula, or with an array like {1,2}."""
+        leaves = self.leaves(node)
+        return bool(leaves) and (self.arrays or any(isinstance(leaf, ArrayLiteral) for leaf in leaves))
 
     def leaves(self, node: Node) -> list[Node]:
         """The ranges inside `node` that an array formula works through cell by cell."""
