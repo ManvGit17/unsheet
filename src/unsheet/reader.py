@@ -8,6 +8,7 @@ may only ever look at `constant`; `saved` is the answer key and belongs to the v
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import io
 import math
@@ -104,6 +105,8 @@ class Workbook:
     iterative: bool = False
     # Values another workbook had when this one was last saved: (book, sheet, row, col) -> value
     external: dict[tuple[int, str, int, int], Value] = field(default_factory=dict)
+    # Names defined in another workbook: (book, name) -> (sheet, first row, first column, last row, last column)
+    external_names: dict[tuple[int, str], tuple[str, int, int, int, int]] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     parsed: Any = None  # the formula trees, kept by the writer between attempts
 
@@ -472,14 +475,46 @@ def _read_table(package: _Package, part: str, sheet: Sheet) -> Table | None:
     )  # fmt: skip
 
 
-def _read_external(
-    package: _Package, part: str, book: int, into: dict[tuple[int, str, int, int], Value]
-) -> None:
+LIVE = "live data"  # the made-up sheet that holds the last values of a live data link
+_ELSEWHERE = re.compile(r"^=?(?:'((?:[^']|'')+)'|([^'!\[\]]+))!(\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?)$")
+
+
+def _read_live_item(item: ET.Element, book: int, row: int, into: Workbook) -> int:
+    """One item of a live data link: its name in the first column, its last values beside it. Returns the next row."""
+    name = item.get("name", "")
+    for values in (e for e in item if _local(e.tag) == "values"):
+        width = min(max(int(values.get("cols", "1")), 1), MAX_COL - 1)
+        found = []
+        for value in values:
+            text = next((v.text or "" for v in value if _local(v.tag) == "val"), None)
+            found.append(None if value.get("t") == "nil" else _value(value.get("t", "n"), text, []))
+        if not name or not found or row + len(found) > MAX_ROW:
+            continue
+        for place, one in enumerate(found):
+            into.external[book, LIVE, row + place // width, 2 + place % width] = one
+        into.external[book, LIVE, row, 1] = name
+        last = row + (len(found) - 1) // width
+        into.external_names[book, name.lower()] = (LIVE, row, 2, last, 1 + width)
+        return last + 1
+    return row
+
+
+def _read_external(package: _Package, part: str, book: int, whole: Workbook) -> None:
     root = package.tree(part)
+    into = whole.external
     names: list[str] = []
+    row = 1
     for element in root.iter() if root is not None else ():
         tag = _local(element.tag)
-        if tag == "sheetName":
+        if tag == "ddeItem":
+            with contextlib.suppress(ValueError):
+                row = _read_live_item(element, book, row, whole)
+        elif tag == "definedName" and (place := _ELSEWHERE.match(element.get("refersTo", ""))):
+            tab = (place[1] or place[2]).replace("''", "'").lower()
+            with contextlib.suppress(WorkbookError):
+                r0, c0, r1, c1 = split_range(place[3])
+                whole.external_names[book, element.get("name", "").lower()] = (tab, r0, c0, r1, c1)
+        elif tag == "sheetName":
             names.append(_attr(element, "val") or "")
         elif tag == "sheetData":
             index = int(element.get("sheetId", "0"))
@@ -551,7 +586,7 @@ def _read_into(package: _Package, book: Workbook) -> None:
             for index, entry in enumerate(section, start=1):
                 _, target = relations.get(_attr(entry, "id") or "", ("", ""))
                 if package.has(target):
-                    _read_external(package, target, index, book.external)
+                    _read_external(package, target, index, book)
         elif tag == "definedNames":
             for entry in section:
                 local = entry.get("localSheetId")

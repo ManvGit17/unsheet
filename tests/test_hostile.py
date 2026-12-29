@@ -159,3 +159,53 @@ def test_a_file_in_the_folder_cannot_replace_a_library(tmp_path: Path) -> None:
     code = "import sys, pathlib; from unsheet.runner import load; print(load(pathlib.Path(sys.argv[1]), 'model').value)"
     done = subprocess.run([sys.executable, "-c", code, str(folder)], capture_output=True, text=True, timeout=60)
     assert done.stdout.strip() == "3" and not (tmp_path / "ran").exists()
+
+
+# -- other workbooks --------------------------------------------------------------------------------
+
+LINK = '<externalLink xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">{}</externalLink>'
+RELATIONS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+
+
+def linked(tmp_path: Path, cells: Cells, answers: dict[str, object], link: str) -> Path:
+    """A workbook whose first external link holds `link`."""
+    source = build(tmp_path / "plain.xlsx", {"S": cells}, answers=answers)
+    path = tmp_path / "linked.xlsx"
+    with zipfile.ZipFile(source) as old, zipfile.ZipFile(path, "w") as new:
+        for name in old.namelist():
+            data = old.read(name).decode()
+            if name == "xl/workbook.xml":
+                data = data.replace("</sheets>", '</sheets><externalReferences><externalReference r:id="rId99"/></externalReferences>')
+            if name == "xl/_rels/workbook.xml.rels":
+                extra = f'<Relationship Id="rId99" Type="{RELATIONS}/externalLink" Target="externalLinks/externalLink1.xml"/>'
+                data = data.replace("</Relationships>", extra + "</Relationships>")
+            new.writestr(name, data)
+        new.writestr("xl/externalLinks/externalLink1.xml", LINK.format(link))
+    return path
+
+
+def test_names_in_another_workbook(tmp_path: Path) -> None:
+    link = (
+        '<externalBook><sheetNames><sheetName val="Rate Card"/></sheetNames><definedNames>'
+        "<definedName name=\"Rates\" refersTo=\"='Rate Card'!$A$1:$B$2\"/><definedName name=\"Tax\" refersTo=\"='Rate Card'!$D$1\"/>"
+        "<definedName name=\"Gone\" refersTo=\"=#REF!\"/></definedNames>"
+        '<sheetDataSet><sheetData sheetId="0"><row r="1"><cell r="A1" t="str"><v>tea</v></cell><cell r="B1"><v>4</v></cell>'
+        '<cell r="D1"><v>0.5</v></cell></row><row r="2"><cell r="A2" t="str"><v>jam</v></cell><cell r="B2"><v>6</v></cell></row>'
+        "</sheetData></sheetDataSet></externalBook>"
+    )
+    cells: Cells = {"A1": "jam", "B1": "=VLOOKUP(A1,[1]!Rates,2,FALSE)*[1]!Tax", "B2": "=[1]!Gone+1", "B3": "=[1]!Other"}
+    done = convert(read_workbook(linked(tmp_path, cells, {"S!B1": 3, "S!B2": 1, "S!B3": 1}, link)))
+    assert (done.check.counts[MATCH], done.check.counts[UNSUPPORTED]) == (1, 2)
+
+
+def test_last_values_of_a_live_data_link(tmp_path: Path) -> None:
+    link = (
+        '<ddeLink ddeService="FEED" ddeTopic="Prices"><ddeItems>'
+        '<ddeItem name="GAS JAN"><values><value><val>2.5</val></value></values></ddeItem>'
+        '<ddeItem name="PAIR"><values rows="1" cols="2"><value><val>3</val></value><value t="str"><val>up</val></value></values></ddeItem>'
+        '<ddeItem name="EMPTY"/></ddeItems></ddeLink>'
+    )
+    cells: Cells = {"B1": "=[1]!'GAS JAN'*2", "B2": "=SUM([1]!PAIR)", "B3": "=[1]!EMPTY"}
+    done = convert(read_workbook(linked(tmp_path, cells, {"S!B1": 5, "S!B2": 3, "S!B3": 1}, link)))
+    assert (done.check.counts[MATCH], done.check.counts[UNSUPPORTED]) == (2, 1)
+    assert "gas_jan" in done.model.source

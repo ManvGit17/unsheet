@@ -535,7 +535,7 @@ class _Scan:
                 return Unsupported("it reads another workbook whose values are not saved in this file")
             span = [f"[{book}]{tab}"]
         elif re.fullmatch(r"\[\d+\]", name):
-            raise FormulaError("it reads a live data link or a name in another workbook")
+            return self.name_elsewhere(int(name[1:-1]))
         elif not name:
             return self.after_sheet(None)
         elif name.lower() in self.p.sheet_names:
@@ -559,6 +559,24 @@ class _Scan:
             # A sheet that names itself is the same as no sheet, so copies still line up.
             parts.append(self.after_sheet(None if tab_name == self.home else tab_name))
         return parts[0] if len(parts) == 1 else Union(tuple(parts))
+
+    def name_elsewhere(self, book: int) -> Node:
+        """A name in another workbook, or an item of a live data link. Both keep their last values in this file."""
+        match = re.compile(r"'((?:[^']|'')+)'").match(self.text, self.at) or _WORD.match(self.text, self.at)
+        if not match:
+            raise FormulaError("it reads a live data link or a name in another workbook")
+        self.at = match.end()
+        if self.peek() == "(":
+            raise FormulaError("it calls a macro")
+        word = match[1].replace("''", "'") if match[0][0] == "'" else match[0]
+        found = self.p.book.external_names.get((book, word.lower()))
+        if found is None or (book, found[0]) not in self.p.external:
+            return Unsupported("it reads a live data link or a name in another workbook")
+        tab, r0, c0, r1, c1 = found
+        first = Ref(f"[{book}]{tab}", Axis(r0, False), Axis(c0, False))
+        if (r0, c0) == (r1, c1):
+            return first
+        return Range(first.sheet, first.row, first.col, Axis(r1, False), Axis(c1, False))
 
     def after_sheet(self, sheet: str | None) -> Node:
         match = _ROWS.match(self.text, self.at)

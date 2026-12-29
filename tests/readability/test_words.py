@@ -91,12 +91,13 @@ def test_one_item_of_a_list(name: str, item: str) -> None:
 
 
 def test_sheet_names_never_share_a_class_or_a_variable() -> None:
-    names = ["Data", "Data Inputs", "A 1", "A1", "Plan", "Plan results", "Path", "Results", "売上", "2024"]
+    names = ["Data", "Data Inputs", "A 1", "A1", "Plan", "Plan results", "Path", "Results", "売上", "2024", "[1]rates"]
     found = sheet_names(names, frozenset({"Path", "Results", "results", "Inputs", "inputs", "Any"}))
     made = [n for name in found.values()
             for n in (name, class_name(name), f"{class_name(name)}Inputs", f"{name}_results")]  # fmt: skip
     assert len(made) == len(set(made))
     assert found["売上"] == "sheet_9"
+    assert found["[1]rates"] == "linked_rates"
     assert "Path" not in made
 
 

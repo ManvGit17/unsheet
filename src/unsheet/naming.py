@@ -774,7 +774,9 @@ def sheet_names(names: list[str], reserved: frozenset[str]) -> dict[str, str]:
     found: dict[str, str] = {}
     used: set[str] = set(reserved) | BUILTINS
     for number, sheet in enumerate(names, start=1):
-        base = snake(sheet, 30) or f"sheet_{number}"
+        linked = re.match(r"\[\d+\]", sheet)  # a sheet of another workbook
+        base = _label_words(sheet[linked.end() :], 30) if linked else _words(sheet, 30)
+        base = _identifier(f"linked_{base}".rstrip("_") if linked else base) or f"sheet_{number}"
         if keyword.iskeyword(base) or family(base) & (reserved | BUILTINS):
             base += "_sheet"
         name, count = base, 2
