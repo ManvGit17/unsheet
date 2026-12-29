@@ -45,7 +45,12 @@ def resize_sums(tree: Node, sheet: str, row: int, col: int) -> Node:
         ends = Axis(top.at + tall, top.moves), Axis(left.at + wide, left.moves)
         full = Range(sums.sheet, top, left, *ends)
         if (sums.sheet or sheet) == sheet and rect_at(full, row, col).meets(Rect(row, col, row, col)):
-            return node
+            width = 0 if isinstance(sums, Ref) else sums.col1.at - sums.col0.at
+            if not isinstance(keys, Range) or not tall or wide <= width:
+                return node
+            # Still matched cell by cell, so both must be equally wide.
+            narrow = Range(keys.sheet, keys.row0, keys.col0, keys.row1, Axis(keys.col0.at + width, keys.col0.moves))
+            return Call(node.name, (narrow, wanted, sums))
         return Call(node.name, (keys, wanted, full))
 
     return rebuild(tree, change)

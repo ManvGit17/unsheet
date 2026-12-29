@@ -7,9 +7,10 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import xlsxwriter
 
 from unsheet.project import project_files
-from unsheet.reader import WorkbookError, read_workbook
+from unsheet.reader import ErrorValue, WorkbookError, read_workbook
 from unsheet.verify import MATCH, UNSUPPORTED, convert, same
 
 from .workbooks import Cells, build
@@ -209,3 +210,68 @@ def test_last_values_of_a_live_data_link(tmp_path: Path) -> None:
     done = convert(read_workbook(linked(tmp_path, cells, {"S!B1": 5, "S!B2": 3, "S!B3": 1}, link)))
     assert (done.check.counts[MATCH], done.check.counts[UNSUPPORTED]) == (2, 1)
     assert "gas_jan" in done.model.source
+
+
+def test_a_broken_range_is_an_error_and_not_a_table(tmp_path: Path) -> None:
+    cells: Cells = {"A1": 3, "B1": '=IF(ISNA(VLOOKUP(A1,#REF!,1,FALSE)),"missing","broken")', "B2": "=MATCH(A1,#REF!,0)",
+                    "B3": "=VLOOKUP(A1,[7]Elsewhere!$A$1:$B$9,2,FALSE)"}  # fmt: skip
+    answers = {"S!B1": "broken", "S!B2": ErrorValue("#REF!"), "S!B3": 9}
+    done = convert(read_workbook(build(tmp_path / "b.xlsx", {"S": cells}, answers=answers)))
+    assert (done.check.counts[MATCH], done.check.counts[UNSUPPORTED]) == (2, 1)
+
+
+def test_an_array_formula_is_never_cut(tmp_path: Path) -> None:
+    """A row that turns a calculated column on its side looks like totals of different lines, but it is one formula."""
+    cells: Cells = {f"A{r}": r for r in range(1, 13)} | {f"B{r}": f"=A{r}*2" for r in range(1, 6)}
+    cells |= {f"B{r}": f"=A{r}+5" for r in range(6, 13)}
+    path = tmp_path / "array.xlsx"
+    book = xlsxwriter.Workbook(str(path))
+    sheet = book.add_worksheet("S")
+    values = [2 * r if r < 6 else r + 5 for r in range(1, 13)]
+    for r in range(1, 13):
+        sheet.write_number(r - 1, 0, r)
+        sheet.write_formula(r - 1, 1, str(cells[f"B{r}"]), None, values[r - 1])
+    sheet.write_array_formula(19, 0, 19, 11, "{=TRANSPOSE(B1:B12)}", None, values[0])
+    for c in range(1, 12):
+        sheet.write_number(19, c, values[c])
+    book.close()
+    assert convert(read_workbook(path)).check.counts[MATCH] == 24
+
+
+# -- found in the full development run, rebuilt by hand -----------------------------------------------
+
+
+@pytest.mark.parametrize("apart", [True, False])
+def test_sumif_tables_stay_equally_wide_at_the_edge_of_the_sheet(tmp_path: Path, apart: bool) -> None:
+    """The range to add starts in the last used column, so most of it lies outside the used part of the sheet."""
+    cells: Cells = {"A1": "x", "B1": "k", "C1": "k", "D1": 1, "A2": "y", "B2": "k", "C2": "k", "D2": 2, "A3": "x", "D3": 4}
+    cells |= {"F1": "x", "F2": "y", "G1": "=SUMIF($A$1:$D$3,$F1,$D$1:$D$3)", "G2": "=SUMIF($A$1:$D$3,$F2,$D$1:$D$3)"}
+    cells |= {"K1": "x"} if apart else {}
+    other: Cells = {"A1": "=SUMIF(S!$A$1:$D$3,\"x\",S!$D$1:$D$3)"}
+    here = {k: v for k, v in cells.items() if not (apart and k in ("G1", "G2"))}
+    path = build(tmp_path / "b.xlsx", {"S": here, "T": other}, answers={"S!G1": 5, "S!G2": 2, "T!A1": 5})
+    done = convert(read_workbook(path))
+    assert done.check.counts[MATCH] == len(done.check.cells) == (1 if apart else 3)
+
+
+def test_an_empty_argument_of_npv_is_a_payment_of_zero(tmp_path: Path) -> None:
+    cells: Cells = {"A1": 0.25, "B1": 125, "C1": "=NPV(A1,,B1)"}
+    assert convert(read_workbook(build(tmp_path / "b.xlsx", {"S": cells}, answers={"S!C1": 80}))).check.counts[MATCH] == 1
+
+
+def test_a_table_where_one_value_is_expected(tmp_path: Path) -> None:
+    """The cell at the formula's own row and column counts, also when the table is on another sheet."""
+    sheets: dict[str, Cells] = {"T": {f"{c}{r}": f"{c}{r}" for c in "ABCD" for r in (1, 2, 3)}}
+    sheets["S"] = {"B2": "=Head", "C2": "=Head", "D2": "=Head", "B7": "=Head"}
+    answers = {"S!B2": "B2", "S!C2": "C2", "S!D2": "D2", "S!B7": ErrorValue("#VALUE!")}
+    path = build(tmp_path / "b.xlsx", sheets, answers=answers, names={"Head": "T!$A$1:$D$3"})
+    assert convert(read_workbook(path)).check.counts[MATCH] == 4
+
+
+def test_an_error_from_an_array_function_travels_on(tmp_path: Path) -> None:
+    """MMULT of tables that do not fit gives an error, which the function around it must accept."""
+    cells: Cells = {"A1": 1, "B1": 2, "A2": 3, "B2": 4, "D1": "=SUM(TRANSPOSE(MMULT(A1:B2,TRANSPOSE(A1:A2))))"}
+    cells["D2"] = '=IFERROR(INDEX(TRANSPOSE(MMULT(A1:B2,A1:B1)),1,1),"no")'
+    path = build(tmp_path / "b.xlsx", {"S": cells}, answers={"S!D1": ErrorValue("#VALUE!"), "S!D2": "no"})
+    done = convert(read_workbook(path))
+    assert done.check.counts[MATCH] == 2, done.model.source

@@ -711,12 +711,21 @@ class Expressions:
     def call(self, node: Call, scope: Scope) -> Code:
         entry = REGISTRY.get(node.name)
         saved = self.reach
+        given = self.params(node, entry) if entry else []
+        for arg, kind in zip(node.args, given):
+            if kind in ("line", "table") and isinstance(arg, (ErrorLiteral, Unsupported)):
+                return self.write(arg, scope)  # a broken range is an error, not a table with an error in it
         if entry and any(p in ("line", "table") for p in entry.params):
             # Whole columns of different sheets must be cut at the same row to stay equally long.
             sheets = {scope.sheet_of(n) for a in node.args for n in walk(a) if isinstance(n, Range)}
             if len(sheets) > 1:
                 ends = [self.layout.extent(s) for s in sheets]
                 self.reach = max(r for r, _ in ends), max(c for _, c in ends)
+            # Tables that are matched cell by cell must stay equally wide, also when one runs past the sheet's edge.
+            pairs = [a for a, k in zip(node.args, self.params(node, entry)) if k == "line" and isinstance(a, Range)]
+            if len({scope.rect(a).width for a in pairs}) == 1 and len({scope.clipped(a).width for a in pairs}) > 1:
+                rows = max(self.layout.extent(scope.sheet_of(a))[0] for a in pairs)
+                self.reach = rows, max(scope.rect(a).c1 for a in pairs) + getattr(scope, "count", 0)
         try:
             special = SPECIAL.get(node.name)
             code = special(self, node, scope) if special else None
@@ -795,6 +804,8 @@ class Expressions:
             return joined if how == "line" else Code(f"[{joined.text}]", kinds)
         if isinstance(node, ArrayLiteral) or self.spreads(node) or self.gives_array(node):
             code, form = self.array(node, scope)
+            if form == "table" and code.kinds & E and self.gives_array(node):
+                code = Code(f"{self.helper('as_table')}({code.text})", code.kinds)
             if how == "table":
                 if form == "row":
                     return Code(f"[{code.text}]", code.kinds)

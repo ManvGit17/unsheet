@@ -194,6 +194,11 @@ def first(value: Any) -> Any:
     return value
 
 
+def as_table(value: Any) -> Any:
+    """A list of rows. An error in its place becomes a table that holds that error."""
+    return value if isinstance(value, list) else [[value]]
+
+
 def or_zero(value: Any) -> Any:
     """A formula that points at an empty cell shows 0."""
     return 0 if value is None else value

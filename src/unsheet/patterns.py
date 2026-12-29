@@ -239,7 +239,8 @@ def tidy(blocks: list[Block]) -> list[Block]:
     index = _Index(blocks)
     apart: list[Block] = []
     for block in blocks:
-        if block.shape in (DOWN, ACROSS) and block.rect.size <= 12 and _crosses_lines(block, index):
+        whole = block.array == "multi"  # one formula for all its cells, so it cannot be cut
+        if not whole and block.shape in (DOWN, ACROSS) and block.rect.size <= 12 and _crosses_lines(block, index):
             apart.extend(block.part(Rect(r, c, r, c)) for r, c in block.rect.cells())
         else:
             apart.append(block)
