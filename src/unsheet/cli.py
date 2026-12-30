@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import __version__
 from .naming import snake
-from .project import is_ours, project_files, write_project
+from .project import is_ours, keep_edited, project_files, write_project
 from .reader import WorkbookError, read_workbook
 from .verify import (
     MATCH,
@@ -75,6 +75,8 @@ def main(argv: list[str] | None = None) -> int:
     written: list[str] = []
     if not options.check:
         files = project_files(done)
+        if kept := keep_edited(folder):
+            print(f"unsheet: model.py was edited since the last run; your version is now {kept.name}", file=sys.stderr)
         write_project(files, folder)
         # The files on disk are what the user keeps, so they are what gets the last check.
         done.check = judge(done.book, done.model, run_folder(folder, job_for(done.model.places)))

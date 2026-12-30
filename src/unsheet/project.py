@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 from collections import Counter, defaultdict
@@ -9,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .naming import one_line
-from .reader import ErrorValue
+from .reader import ErrorValue, Workbook, cell_name
 from .runner import HELPERS
 from .verify import MATCH, MISMATCH, UNSUPPORTED, VOLATILE, CellResult, Conversion, format_code
 from .writer import Place, lists_json
@@ -101,6 +102,28 @@ def _show(value: Any) -> str:
     return _plain(repr(value), 40)
 
 
+def odd_cells(book: Workbook) -> list[tuple[str, str]]:
+    """Cells between copies of one formula that hold something else, as (address, what)."""
+    found: dict[tuple[str, int, int], str] = {}
+    patterns = book.parsed[0] if book.parsed else {}
+    for sheet in book.sheets:
+        trees = patterns.get(sheet.name, {})
+        for (row, col), (number, _) in trees.items():
+            for down, across in ((1, 0), (0, 1)):
+                around = [trees.get((row + down * n, col + across * n)) for n in (1, 3, 4)]
+                if any(other is None or other[0] != number for other in around):
+                    continue
+                at = row + down * 2, col + across * 2
+                cell, own = sheet.cells.get(at), trees.get(at)
+                if cell is None or cell.array or (own and own[0] == number):
+                    continue
+                if own:
+                    found[(sheet.name, *at)] = "a different formula"
+                elif isinstance(cell.constant, (int, float)) and not isinstance(cell.constant, bool):
+                    found[(sheet.name, *at)] = "a typed-in number instead of the formula"
+    return [(f"{sheet}!{cell_name(row, col)}", what) for (sheet, row, col), what in sorted(found.items())]
+
+
 def report(done: Conversion) -> str:
     counts = done.check.counts
     total = sum(counts.values())
@@ -137,6 +160,13 @@ def report(done: Conversion) -> str:
                 first.setdefault(cell.reason, cell)
         for reason, count in done.check.reasons(UNSUPPORTED)[:50]:
             lines.append(f"| {_plain(reason, 120)} | {count:,} | {_plain(first[reason].address)} |")
+        lines.append("")
+    if odd := odd_cells(done.book):
+        lines += ["## Worth checking", "", "These cells break a pattern that the two cells on either side share. It may be on purpose, "
+                  "or a slip in the workbook.", "", "| Cell | What it holds |", "|---|---|"]  # fmt: skip
+        lines += [f"| {_plain(address)} | {what} |" for address, what in odd[:50]]
+        if len(odd) > 50:
+            lines.append(f"| … and {len(odd) - 50:,} more | |")
         lines.append("")
     if done.book.warnings:
         lines += ["## Notes", "", *(f"- {_plain(w, 200)}" for w in done.book.warnings), ""]
@@ -178,10 +208,29 @@ def project_files(done: Conversion) -> dict[str, str]:
     """Every file of the output folder, by name."""
     test, answers = test_files(done)
     code = format_code({"model.py": _marked(done), f"{HELPERS}.py": done.model.helpers, "test_model.py": test})
-    files = {**code, "excel_answers.json": answers, "REPORT.md": report(done) + "\n"}
+    files = {**code, "excel_answers.json": answers, "REPORT.md": f"{report(done)}\n{_seal(code['model.py'])}\n"}
     if done.model.lists:
         files["inputs.json"] = lists_json(done.model)
     return files
+
+
+def _seal(source: str) -> str:
+    """A remark in REPORT.md that tells later whether somebody has edited model.py."""
+    return f"<!-- model.py {hashlib.sha256(source.replace(chr(13), '').encode()).hexdigest()[:16]} -->"
+
+
+def keep_edited(folder: Path) -> Path | None:
+    """Move a model.py that was edited by hand out of the way, so that a second run does not lose it."""
+    model, remarks = folder / "model.py", folder / "REPORT.md"
+    if not model.exists():
+        return None
+    source = model.read_text(encoding="utf-8", errors="replace")
+    if remarks.exists() and _seal(source) in remarks.read_text(encoding="utf-8", errors="replace"):
+        return None
+    number = 1
+    while (kept := folder / f"model_edited_{number}.py").exists():
+        number += 1
+    return model.rename(kept)
 
 
 def write_project(files: dict[str, str], folder: Path) -> None:

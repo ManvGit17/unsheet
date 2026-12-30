@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from unsheet.cli import main
+from unsheet.project import odd_cells, project_files
 from unsheet.reader import ErrorValue, read_workbook
 from unsheet.verify import STATUSES, convert, same
 from unsheet.writer import write_model
@@ -158,3 +159,24 @@ def test_a_long_range_used_twice_gets_a_name(tmp_path: Path) -> None:
     assert done.check.counts["match"] == len(done.check.cells)
     assert done.model.source.count("a1_to_a24 = ") == 1
     assert "lookup_exact('x8', a1_to_a24, " in done.model.source and "lookup_exact('x12', a1_to_a24, " in done.model.source
+
+
+def test_the_report_lists_cells_that_break_a_pattern(tmp_path: Path) -> None:
+    cells: Cells = {f"A{r}": r for r in range(1, 25)} | {f"B{r}": f"=A{r}*2" for r in range(1, 25)}
+    cells |= {"B6": 99, "B16": "=A16*3"}
+    done = convert(read_workbook(build(tmp_path / "book.xlsx", {"S": cells})))
+    assert odd_cells(done.book) == [("S!B6", "a typed-in number instead of the formula"), ("S!B16", "a different formula")]
+    text = project_files(done)["REPORT.md"]
+    assert "## Worth checking" in text and "S\\!B16 | a different formula" in text
+
+
+def test_a_second_run_keeps_an_edited_model(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    book, folder = build(tmp_path / "book.xlsx", {"S": {"A1": 2, "B1": "=A1*2"}}), tmp_path / "out"
+    assert main([str(book), "-o", str(folder)]) == 0
+    assert main([str(book), "-o", str(folder)]) == 0
+    assert not list(folder.glob("model_edited*"))
+    model = folder / "model.py"
+    model.write_text(model.read_text(encoding="utf-8") + "# mine\n", encoding="utf-8")
+    assert main([str(book), "-o", str(folder)]) == 0
+    assert (folder / "model_edited_1.py").read_text(encoding="utf-8").endswith("# mine\n")
+    assert "# mine" not in model.read_text(encoding="utf-8") and "model_edited_1.py" in capsys.readouterr().err
