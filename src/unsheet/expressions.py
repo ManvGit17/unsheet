@@ -712,9 +712,13 @@ class Expressions:
         entry = REGISTRY.get(node.name)
         saved = self.reach
         given = self.params(node, entry) if entry else []
-        for arg, kind in zip(node.args, given):
+        for n, (arg, kind) in enumerate(zip(node.args, given)):
             if kind in ("line", "table") and isinstance(arg, (ErrorLiteral, Unsupported)):
-                return self.write(arg, scope)  # a broken range is an error, not a table with an error in it
+                # A broken range is an error, not a table with an error in it. An error in an earlier value comes first.
+                before = [self.write(a, scope) for a, k in zip(node.args[:n], given) if k == "value"]
+                texts = [c.text for c in before if c.kinds & E] if isinstance(arg, ErrorLiteral) else []
+                broken = self.write(arg, scope)
+                return Code(f"{self.helper('first_error')}({', '.join([*texts, broken.text])})", E) if texts else broken
         if entry and any(p in ("line", "table") for p in entry.params):
             # Whole columns of different sheets must be cut at the same row to stay equally long.
             sheets = {scope.sheet_of(n) for a in node.args for n in walk(a) if isinstance(n, Range)}

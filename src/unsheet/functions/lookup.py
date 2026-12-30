@@ -205,7 +205,8 @@ def lookup_in_lines(wanted: Any, lines: list[list[Any]], number: Any, nearest: A
     if number < 1:
         return VALUE
     if number > len(lines):
-        return REF
+        place = (find_nearest if nearest else find_equal)(wanted, lines[0])
+        return place if isinstance(place, ExcelError) else REF  # Excel looks first and then goes to the line
     return (lookup_nearest if nearest else lookup_exact)(wanted, lines[0], lines[number - 1])
 
 

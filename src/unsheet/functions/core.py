@@ -194,6 +194,11 @@ def first(value: Any) -> Any:
     return value
 
 
+def first_error(*values: Any) -> Any:
+    """The first of the values that is an error, which is the one Excel shows."""
+    return next(value for value in values if isinstance(value, ExcelError))
+
+
 def as_table(value: Any) -> Any:
     """A list of rows. An error in its place becomes a table that holds that error."""
     return value if isinstance(value, list) else [[value]]

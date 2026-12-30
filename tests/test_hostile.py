@@ -286,3 +286,14 @@ def test_an_error_from_an_array_function_travels_on(tmp_path: Path) -> None:
     path = build(tmp_path / "b.xlsx", {"S": cells}, answers={"S!D1": ErrorValue("#VALUE!"), "S!D2": "no"})
     done = convert(read_workbook(path))
     assert done.check.counts[MATCH] == 2, done.model.source
+
+
+def test_a_lookup_searches_before_it_goes_to_the_column(tmp_path: Path) -> None:
+    """Not found is #N/A, even when the table is too narrow; and an error in the wanted value beats a broken table."""
+    cells: Cells = {"A1": 1, "A2": 2, "B1": 5, "B2": 6, "D1": 7, "D2": 1, "E1": 9}
+    cells |= {"F1": "=VLOOKUP(D1,A1:B2,E1,FALSE)", "F2": "=VLOOKUP(D2,A1:B2,E1,FALSE)", "F3": "=HLOOKUP(D1,A1:B2,43,0)"}
+    cells |= {"F4": "=VLOOKUP(VLOOKUP(D1,A1:B2,2,FALSE),#REF!,2,FALSE)", "F5": "=VLOOKUP(D1,#REF!,2,FALSE)"}
+    codes = {"F1": "#N/A", "F2": "#REF!", "F3": "#N/A", "F4": "#N/A", "F5": "#REF!"}
+    path = build(tmp_path / "b.xlsx", {"S": cells}, answers={f"S!{k}": ErrorValue(v) for k, v in codes.items()})
+    done = convert(read_workbook(path))
+    assert done.check.counts[MATCH] == 5, [(c.address, c.got) for c in done.check.cells]

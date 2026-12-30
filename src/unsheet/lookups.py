@@ -286,7 +286,7 @@ class _Resolver:
         if number < 1:
             return ErrorLiteral("#VALUE!")
         if number > size:
-            return ErrorLiteral("#REF!")
+            return call  # #N/A or #REF!, which depends on whether the value is found
         pick = _column_of if down else _row_of
         return Call(name, (wanted, pick(table, 1), pick(table, number)))
 
@@ -795,8 +795,9 @@ def write_table_lookup(w: Expressions, call: Call, scope: Scope) -> Code | None:
         place = int(number.text)
         if place < 1:
             return w.error("#VALUE!")
-        if place > size:
-            return w.error("#REF!")
+        if place > size:  # Excel looks first: not found is #N/A, and only then is a missing column #REF!
+            keys = scope.line(pick(whole, 1))
+            return Code(f"{w.helper('lookup_nearest' if sure else 'lookup_exact')}({wanted.text}, {keys.text}, [])", E)
         name = "UNSHEET.NEAREST" if sure else "UNSHEET.LOOKUP"
         return _lookup(w, Call(name, (call.args[0], pick(whole, 1), pick(whole, place))), scope)
     part = _filled(w, scope, pick(whole, 1)) or (0, 0)
