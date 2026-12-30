@@ -23,6 +23,7 @@ import sys
 import time
 import warnings
 from collections.abc import Iterator
+from itertools import islice
 from pathlib import Path
 from typing import Any
 
@@ -53,10 +54,22 @@ def pycel_values(path: str, wanted: list[Address]) -> Iterator[tuple[Address, An
     from pycel import ExcelCompiler
 
     compiler = ExcelCompiler(filename=path)
+    seen = 0
     for sheet, row, col in wanted:
         address = "'" + sheet.replace("'", "''") + f"'!{cell_name(row, col)}"
         try:
-            yield (sheet, row, col), compiler.evaluate(address)
+            value = compiler.evaluate(address)
+            # pycel starts with the answers saved in the file and gives those back until they are cleared.
+            for _ in range(5):
+                fresh = list(islice(compiler.cell_map.values(), seen, None))
+                if not fresh:
+                    break
+                seen += len(fresh)
+                for cell in fresh:
+                    if type(cell).__name__ == "_CellRange" or cell.formula:
+                        compiler._reset(cell)
+                value = compiler.evaluate(address)
+            yield (sheet, row, col), value
         except Exception:
             continue
 

@@ -46,7 +46,8 @@ def results() -> str:
         if rivals:
             lines += ["", "The same comparison on a random part of them, with the same cells, rules and time limit:", "", *table(rivals), "",
                       "A few large workbooks hold most of the cells, so look at the average over workbooks too. When pycel and formulas give an "
-                      "answer it is almost always right, slightly more often than unsheet; they leave many more cells without an answer."]  # fmt: skip
+                      "answer it is almost always right, slightly more often than unsheet; they leave many more cells without an answer. "
+                      "`python bench/check_rivals.py` checks that both really calculate."]  # fmt: skip
         shown = [holdout, *(r for _, r in rivals)]
         if dev := load("dev_all"):
             lines += ["", f"On the {dev['files']:,} development workbooks, which were used to find and fix mistakes, "

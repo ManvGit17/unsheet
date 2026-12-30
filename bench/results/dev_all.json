@@ -1,0 +1,16 @@
+{
+ "command": "python bench/score_dev.py --all",
+ "date": "2026-12-28",
+ "file_limit_seconds": 120,
+ "files": 6420,
+ "formula_cells": 14905641,
+ "match": 13792940,
+ "mismatch": 109836,
+ "unsupported": 502670,
+ "volatile": 500195,
+ "match_pct_of_all_checkable_cells": 95.75,
+ "match_pct_of_supported_cells": 99.21,
+ "average_file_pct": 97.71,
+ "files_fully_matched_pct": 88.39,
+ "failed_files": {}
+}

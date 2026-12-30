@@ -1,0 +1,18 @@
+{
+ "command": "python bench/score_holdout.py",
+ "date": "2026-12-28",
+ "file_limit_seconds": 120,
+ "files": 200,
+ "formula_cells": 292406,
+ "match": 107534,
+ "mismatch": 187,
+ "unsupported": 184624,
+ "volatile": 61,
+ "match_pct_of_all_checkable_cells": 36.78,
+ "match_pct_of_supported_cells": 99.826,
+ "average_file_pct": 83.23,
+ "files_fully_matched_pct": 75.9,
+ "failed_files": {
+  "time limit": 5
+ }
+}
