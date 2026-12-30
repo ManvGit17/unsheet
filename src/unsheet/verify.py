@@ -183,9 +183,15 @@ def convert(book: Workbook, *, time_limit: float = TIME_LIMIT) -> Conversion:
                 final = write_model(book, split=split, strict=useful, broken=broken)
                 verdict = judge(book, final, run_model(final, time_limit=time_limit))
                 if not verdict.problem and verdict.counts[MISMATCH] <= again.counts[MISMATCH]:
-                    model, check = final, verdict
+                    model, check, strict = final, verdict, useful
                 else:
-                    model, check = retry, again
+                    model, check, strict = retry, again, wrong
+    if model.twins and not check.problem:
+        # Sheets with the same formulas share one function, as long as every result stays what it was.
+        folded = write_model(book, split=split, strict=strict, broken=broken, fold=True)
+        verdict = judge(book, folded, run_model(folded, time_limit=time_limit))
+        if not verdict.problem and verdict.cells == check.cells:
+            model, check = folded, verdict
     return Conversion(book, model, check)
 
 

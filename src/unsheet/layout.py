@@ -60,11 +60,15 @@ def kind_of(value: Value) -> int:
     return E if isinstance(value, ErrorValue) else N
 
 
+LONG = 80  # a range that takes more code than this gets a name when it is used again
+
+
 class Layout:
     def __init__(self, sheets: dict[str, Sheet]) -> None:
         self.sheets = sheets
         self.owner: dict[str, dict[tuple[int, int], Region]] = defaultdict(dict)
         self.regions: list[Region] = []
+        self.long: dict[str, tuple[str, Rect]] = {}  # ranges that take a lot of code, by that code
         # Cells copied to the front of a looped list: a line that starts there can use that list
         self.starts: dict[str, dict[tuple[int, int], Region]] = defaultdict(dict)
 
@@ -201,7 +205,12 @@ class Layout:
                 items.append("None" if length == 1 else f"*[None] * {length}")
             else:
                 items.append(f"*{code}" if length else code)
-        return Code(f"[{', '.join(items)}]", kinds, blank=all(p[0] == "" for p in parts))
+        return self._noted(Code(f"[{', '.join(items)}]", kinds, blank=all(p[0] == "" for p in parts)), sheet, rect)
+
+    def _noted(self, code: Code, sheet: str, rect: Rect) -> Code:
+        if len(code.text) >= LONG:
+            self.long[code.text] = sheet, rect
+        return code
 
     # -- a rectangle -----------------------------------------------------------------------------
 
@@ -226,8 +235,8 @@ class Layout:
             kinds |= code.kinds
         text = ", ".join(c.text for c in lines)
         if lines is by_row:
-            return Code(f"[{text}]", kinds, rows=True), ""
-        return Code(f"side_by_side({text})", kinds, rows=True), "side_by_side"
+            return self._noted(Code(f"[{text}]", kinds, rows=True), sheet, rect), ""
+        return self._noted(Code(f"side_by_side({text})", kinds, rows=True), sheet, rect), "side_by_side"
 
     def values(self, sheet: str, rect: Rect) -> list[tuple[Code, bool]]:
         """Every filled part of a rectangle, in any order, as (code, is it a list)."""

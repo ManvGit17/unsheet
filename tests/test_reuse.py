@@ -10,7 +10,7 @@ from unsheet.project import project_files, write_project
 from unsheet.reader import read_workbook
 from unsheet.verify import convert
 
-from .workbooks import Cells, build
+from .workbooks import Cells, build, disagreements
 
 
 def load(tmp_path: Path, sheets: dict[str, Cells]) -> ModuleType:
@@ -68,3 +68,31 @@ def test_a_loop_that_starts_in_a_table_leaves_the_table_alone(tmp_path: Path) ->
     before = copy.deepcopy(inputs)
     assert model.calculate(inputs) == model.calculate(inputs)
     assert inputs == before
+
+
+def shop(scale: int) -> Cells:
+    cells: Cells = {"A1": "Item", "B1": "Units", "C1": "Price", "D1": "Sales", "F1": "Total", "F2": "Average", "F3": "Share"}
+    cells |= {f"A{r}": f"item {r}" for r in range(2, 8)} | {f"B{r}": r * scale for r in range(2, 8)}
+    cells |= {f"C{r}": r + 0.5 for r in range(2, 8)} | {f"D{r}": f"=B{r}*C{r}" for r in range(2, 8)}
+    return cells | {"G1": "=SUM(D2:D7)", "G2": "=G1/COUNT(D2:D7)", "G3": "=D2/G1"}
+
+
+def test_sheets_with_the_same_formulas_share_one_function(tmp_path: Path) -> None:
+    sheets = {"North": shop(1), "South": shop(3), "West": shop(5), "All": {"A1": "=North!G1+South!G1+West!G1"}}
+    done = convert(read_workbook(build(tmp_path / "check.xlsx", sheets)))
+    assert done.check.counts["match"] == len(done.check.cells) == 28
+    assert "return north(replace(inputs, north=inputs.south))" in done.model.source
+    assert "class South:" not in done.model.source
+    assert disagreements(done, sheets) == []
+    model = load(tmp_path, sheets)
+    inputs = model.Inputs()
+    inputs.south.units[0] = 1000
+    changed, plain = model.calculate(inputs), model.calculate(model.Inputs())
+    assert changed.north == plain.north and changed.west == plain.west
+    assert changed.south.total == plain.south.total + (1000 - 6) * 2.5
+
+
+def test_a_sheet_with_one_other_formula_keeps_its_own_function(tmp_path: Path) -> None:
+    sheets = {"North": shop(1), "South": shop(3) | {"G2": "=G1/6"}}
+    done = convert(read_workbook(build(tmp_path / "check.xlsx", sheets)))
+    assert "replace" not in done.model.source and "class South:" in done.model.source

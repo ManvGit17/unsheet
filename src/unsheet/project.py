@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any
 
@@ -157,6 +157,7 @@ def _marked(done: Conversion) -> str:
     """The model with a remark on each result that differs from Excel's saved answer."""
     wrong = {(c.sheet, c.row, c.col) for c in done.check.cells if c.status == MISMATCH}
     lines = done.model.source.split("\n")
+    shared: Counter[int] = Counter()  # a sheet that uses another sheet's function has one line for all its cells
     for place in done.model.places if wrong else ():
         count = sum((place.sheet, r, c) in wrong for r, c in place.rect.cells())
         if not count:
@@ -166,6 +167,10 @@ def _marked(done: Conversion) -> str:
                 spot = next((n for n in range(first - 1, last) if f"  # {place.rect}" in lines[n]), None)
                 if spot is not None:
                     lines[spot] += f"  [{count} of {place.rect.size} differ from Excel, see REPORT.md]"
+                elif first == last:
+                    shared[first - 1] += count
+    for spot, count in shared.items():
+        lines[spot] += f"  # [{count} cells differ from Excel, see REPORT.md]"
     return "\n".join(lines)
 
 

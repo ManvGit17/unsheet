@@ -149,3 +149,12 @@ def test_a_grid_whose_header_and_row_label_share_a_name(tmp_path: Path) -> None:
     path = tmp_path / "grid.xlsx"
     build(path, {"S": sheet})
     assert convert(read_workbook(path)).check.counts["match"] == 20
+
+
+def test_a_long_range_used_twice_gets_a_name(tmp_path: Path) -> None:
+    cells: Cells = {f"{c}{r}": f"=ROW()*{n}+{r % 3}" if r % 4 else f"x{r}" for n, c in enumerate("ABC", 1) for r in range(1, 25)}
+    cells |= {"F1": "=VLOOKUP(\"x8\",A1:C24,2,FALSE)", "F3": "=VLOOKUP(\"x12\",A1:C24,3,FALSE)&\"!\"", "F5": "=SUM(C1:C24)-COUNT(A1:C24)"}  # fmt: skip
+    done = convert(read_workbook(build(tmp_path / "book.xlsx", {"S": cells})))
+    assert done.check.counts["match"] == len(done.check.cells)
+    assert done.model.source.count("a1_to_a24 = ") == 1
+    assert "lookup_exact('x8', a1_to_a24, " in done.model.source and "lookup_exact('x12', a1_to_a24, " in done.model.source

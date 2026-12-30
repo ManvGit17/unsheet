@@ -26,7 +26,7 @@ from .reader import Cell, ErrorValue, Sheet, Value, Workbook, is_date_format
 
 HELPER_FILE = "excel_functions"
 OWN_NAMES = frozenset(
-    ["inputs", "i", "calculate", "Inputs", "Results", "results", "saved_list", "json", "field", "dataclass", "Path", "Any", "LISTS", "row", "column", "value", "annotations", "model", "main"]
+    ["inputs", "i", "calculate", "Inputs", "Results", "results", "saved_list", "json", "field", "dataclass", "Path", "Any", "LISTS", "row", "column", "value", "annotations", "model", "main", "replace"]
 )
 MAX_NODES = 5_000
 TOO_LONG = Unsupported("the formula is too long once its names are filled in")
@@ -58,6 +58,7 @@ class Model:
     logic_lines: int = 0
     patterns: int = 0
     inputs: int = 0
+    twins: int = 0  # functions that only repeat another sheet's
 
 
 @dataclass(slots=True)
@@ -69,8 +70,11 @@ class _Stage:
 
 
 class ModelWriter:
-    def __init__(self, book: Workbook, *, split: set[Key], strict: set[Key], broken: dict[Key, str]) -> None:
-        self.book = book
+    def __init__(
+        self, book: Workbook, *, split: set[Key], strict: set[Key], broken: dict[Key, str], fold: bool = False
+    ) -> None:
+        self.book, self.fold = book, fold
+        self.classes: dict[str, str] = {}  # stage name -> the class of its results
         self.split, self.strict, self.broken = split, strict, broken
         self.sheets = {s.name: s for s in book.sheets}
         for sheet in _outside_sheets(book):
@@ -194,16 +198,43 @@ class ModelWriter:
         body: list[str] = []
         marks: list[tuple[int, int, list[Key]]] = []
         single = len(self.stages) == 1
-        logic = 0
+        logic = twins = 0
+        known: dict[object, _Stage] = {}
         for index, stage in enumerate(self.stages):
             self._enter(index)
             statements: list[tuple[list[str], list[Key]]] = []
+            ranges: list[dict[str, tuple[str, Rect]]] = []
             for step in stage.steps:
-                statements.append((self._step(step), [(b.sheet, b.rect) for b in step.everything()]))
-            logic += sum(len(lines) for lines, _ in statements)
+                self.layout.long = {}
+                lines = self._step(step)
+                text = "\n".join(lines)
+                ranges.append({t: place for t, place in self.layout.long.items() if t in text})
+                statements.append((lines, [(b.sheet, b.rect) for b in step.everything()]))
+            self._name_ranges(stage, statements, ranges)
+            size = sum(len(lines) for lines, _ in statements)
             owned = [self.region[id(b)] for s in stage.steps for b in s.blocks]
             result = "Results" if single else class_name(stage.name)
-            reads = "".join(f", {self.stages[n].name}: {class_name(self.stages[n].name)}" for n in sorted(stage.reads))
+            self.classes[stage.name] = result
+            reads = "".join(f", {self.stages[n].name}: {self.classes[self.stages[n].name]}" for n in sorted(stage.reads))
+            own = f"inputs.{self.tabs[stage.sheet]}."
+            text = "\n".join(line for lines, _ in statements for line in lines)
+            pattern = text.replace(own, "\0"), tuple((r.name, _hint(r)) for r in owned), reads
+            first = known.setdefault(pattern, stage) if size >= 3 and not single else stage
+            if first is not stage:
+                twins += 1
+                if self.fold:
+                    logic += 1
+                    self.classes[stage.name] = self.classes[first.name]
+                    other = self.tabs[first.sheet]
+                    given = f"replace(inputs, {other}={own[:-1]})" if own in text else "inputs"
+                    given += "".join(f", {self.stages[n].name}" for n in sorted(stage.reads))
+                    body += ["", "", f"def {stage.name}(inputs: Inputs{reads}) -> {self.classes[first.name]}:"]
+                    names = one_line(stage.sheet, 40), one_line(first.sheet, 40)
+                    body.append(f'    """Work out the sheet {names[0]!r}, which has the same formulas as {names[1]!r}."""')
+                    body.append(f"    return {first.name}({given})")
+                    marks.append((len(body), len(body), [key for _, keys in statements for key in keys]))
+                    continue
+            logic += size
             body += ["", "", "@dataclass", f"class {result}:"]
             body.append(f'    """What the sheet {one_line(stage.sheet, 40)!r} works out."""')
             body.append("")
@@ -221,6 +252,9 @@ class ModelWriter:
         if not single:
             body += self._calculate()
         head = self._head(input_regions, input_sheets, nested)
+        if twins and self.fold:
+            at = next(n for n, line in enumerate(head) if line.startswith("from dataclasses import"))
+            head[at] += ", replace"
         shift = len(head)
         body += ["", "", 'if __name__ == "__main__":', "    print(calculate(Inputs()))", ""]
         places = []
@@ -232,8 +266,38 @@ class ModelWriter:
         return Model(
             "\n".join(head + body), helper_source(self.w.helpers | {"NotAvailable"} if self.w.helpers else set()), self.lists, places,
             [(a + shift, b + shift, keys) for a, b, keys in marks],
-            self.need_split, logic, self.patterns, len(input_regions),
+            self.need_split, logic, self.patterns, len(input_regions), twins,
         )  # fmt: skip
+
+    def _name_ranges(
+        self, stage: _Stage, statements: list[tuple[list[str], list[Key]]], ranges: list[dict[str, tuple[str, Rect]]]
+    ) -> None:
+        """A long range that is read again and again is put together once, under a name of its own."""
+        users: dict[str, list[int]] = defaultdict(list)
+        places: dict[str, tuple[str, Rect]] = {}
+        for number, found in enumerate(ranges):
+            for text, place in found.items():
+                users[text].append(number)
+                places[text] = place
+        taken: set[str] = set()
+        for text in sorted(users, key=lambda t: (-len(t), t)):
+            sheet, rect = places[text]
+            counts = {n: sum(line.count(text) for line in statements[n][0]) for n in users[text]}
+            # A loop is still filling its lists, so the name must be set before it, by a statement that is no loop.
+            start = next((n for n, c in counts.items() if c and not any(s.startswith((" ", "for ")) for s in statements[n][0])), None)
+            if start is None or sum(c for n, c in counts.items() if n >= start) < 2:
+                continue
+            where = "" if sheet == stage.sheet else f"{self.tabs.get(sheet, 'other')}_"
+            name = base = f"{where}{str(rect).lower().replace(':', '_to_')}"
+            number = 2
+            while name in taken or name in self.w.reserved:
+                name, number = f"{base}_{number}", number + 1
+            taken.add(name)
+            for n in counts:
+                if n >= start:
+                    statements[n][0][:] = [line.replace(text, name) for line in statements[n][0]]
+            source = f"{one_line(sheet, 40)}!{rect}" if where else str(rect)
+            statements[start][0].insert(0, f"{name} = {text}  # {source}")
 
     def _separate_sheets(self) -> None:
         """Names are unique on one sheet, but sheets that need each other share one function."""
@@ -264,7 +328,7 @@ class ModelWriter:
 
     def _calculate(self) -> list[str]:
         lines = ["", "", "@dataclass", "class Results:", '    """The results of every sheet."""', ""]
-        lines += [f"    {s.name}: {class_name(s.name)}" for s in self.stages]
+        lines += [f"    {s.name}: {self.classes[s.name]}" for s in self.stages]
         lines += ["", "", "def calculate(inputs: Inputs) -> Results:", '    """Work out the whole workbook."""']
         for stage in self.stages:
             reads = "".join(f", {self.stages[n].name}_results" for n in sorted(stage.reads))
@@ -632,12 +696,12 @@ def _hint(region: Region, *, inputs: bool = False) -> str:
 
 def write_model(
     book: Workbook, *, split: set[Key] | None = None, strict: set[Key] | None = None,
-    broken: dict[Key, str] | None = None,
+    broken: dict[Key, str] | None = None, fold: bool = False,
 ) -> Model:  # fmt: skip
     """Write the model, cutting up any block that turns out not to fit one expression."""
     split = set(split or ())
     for _ in range(12):
-        model = ModelWriter(book, split=split, strict=strict or set(), broken=broken or {}).write()
+        model = ModelWriter(book, split=split, strict=strict or set(), broken=broken or {}, fold=fold).write()
         if not model.split - split:
             break
         split |= model.split
