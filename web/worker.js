@@ -5,10 +5,16 @@ const PYTHON = `
 import ast, io, json, zipfile
 from unsheet.browser import convert_bytes
 from unsheet.naming import snake
+from unsheet.project import _seal
 
 
 def same_code(before, after):
     return ast.dump(ast.parse(before)) == ast.dump(ast.parse(after))
+
+
+def sealed(report, before, after):
+    """REPORT.md with the stamp of the formatted model.py, so that a later run sees it was not edited."""
+    return report.replace(_seal(before), _seal(after))
 
 
 def pack(files, name):
@@ -56,17 +62,20 @@ async function format(py, files) {
     return false;
   }
   const same = py.globals.get("same_code");
+  const sealed = py.globals.get("sealed");
   let all = true;
   for (const name of Object.keys(files).filter((n) => n.endsWith(".py"))) {
     try {
       const text = formatter.format(files[name]);
       if (!same(files[name], text)) throw new Error("the code changed");
+      if (name === "model.py") files["REPORT.md"] = sealed(files["REPORT.md"], files[name], text);
       files[name] = text;
     } catch {
       all = false;
     }
   }
   same.destroy();
+  sealed.destroy();
   return all;
 }
 
