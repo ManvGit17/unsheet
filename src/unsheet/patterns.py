@@ -477,6 +477,7 @@ class _Index:
     def __init__(self, blocks: Iterable[Block]) -> None:
         self.owner: dict[str, dict[tuple[int, int], Block]] = defaultdict(dict)
         self.by_sheet: dict[str, list[Block]] = defaultdict(list)
+        self.known: dict[tuple[str, Rect], list[Block]] = {}  # copied formulas ask for the same range again and again
         for block in blocks:
             self.by_sheet[block.sheet].append(block)
             cells = self.owner[block.sheet]
@@ -486,6 +487,11 @@ class _Index:
     def touching(self, sheet: str, rect: Rect) -> list[Block]:
         if sheet not in self.by_sheet:
             return []
+        if (sheet, rect) not in self.known:
+            self.known[sheet, rect] = self._search(sheet, rect)
+        return self.known[sheet, rect]
+
+    def _search(self, sheet: str, rect: Rect) -> list[Block]:
         if rect.size <= 4 * len(self.by_sheet[sheet]):
             cells = self.owner[sheet]
             return list({id(b): b for at in rect.cells() if (b := cells.get(at))}.values())

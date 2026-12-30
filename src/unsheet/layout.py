@@ -67,6 +67,7 @@ class Layout:
     def __init__(self, sheets: dict[str, Sheet]) -> None:
         self.sheets = sheets
         self.owner: dict[str, dict[tuple[int, int], Region]] = defaultdict(dict)
+        self.known: dict[tuple[str, Rect], list[Region]] = {}  # what each range touches, kept because ranges repeat
         self.regions: list[Region] = []
         self.long: dict[str, tuple[str, Rect]] = {}  # ranges that take a lot of code, by that code
         # Cells copied to the front of a looped list: a line that starts there can use that list
@@ -82,6 +83,7 @@ class Layout:
 
     def add(self, region: Region) -> None:
         self.regions.append(region)
+        self.known.clear()
         cells = self.owner[region.sheet]
         for at in region.rect.cells():
             cells[at] = region
@@ -106,6 +108,11 @@ class Layout:
 
     def inside(self, sheet: str, rect: Rect) -> list[Region]:
         """The regions that `rect` touches, in reading order."""
+        if (sheet, rect) not in self.known:
+            self.known[sheet, rect] = self._search(sheet, rect)
+        return self.known[sheet, rect]
+
+    def _search(self, sheet: str, rect: Rect) -> list[Region]:
         cells = self.owner[sheet]
         if rect.size <= 5000 or rect.size <= 4 * len(self.regions):
             seen = {id(r): r for at in rect.cells() if (r := cells.get(at))}
