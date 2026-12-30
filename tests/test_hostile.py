@@ -268,6 +268,17 @@ def test_a_table_where_one_value_is_expected(tmp_path: Path) -> None:
     assert convert(read_workbook(path)).check.counts[MATCH] == 4
 
 
+def test_an_old_macro_is_not_mistaken_for_a_newer_function(tmp_path: Path) -> None:
+    """Excel stores its own CONCAT as _xlfn.CONCAT, so a bare Concat belongs to the workbook's author."""
+    source = build(tmp_path / "good.xlsx", {"S": {"A1": "a", "B1": "=CONCAT(A1,A1)"}}, answers={"S!B1": "aa"})
+    assert convert(read_workbook(source)).check.counts[MATCH] == 1
+    path = tmp_path / "macro.xlsx"
+    with zipfile.ZipFile(source) as old, zipfile.ZipFile(path, "w") as new:
+        for name in old.namelist():
+            new.writestr(name, old.read(name).replace(b"_xlfn.CONCAT", b"Concat"))
+    assert convert(read_workbook(path)).check.counts[UNSUPPORTED] == 1
+
+
 def test_an_error_from_an_array_function_travels_on(tmp_path: Path) -> None:
     """MMULT of tables that do not fit gives an error, which the function around it must accept."""
     cells: Cells = {"A1": 1, "B1": 2, "A2": 3, "B2": 4, "D1": "=SUM(TRANSPOSE(MMULT(A1:B2,TRANSPOSE(A1:A2))))"}

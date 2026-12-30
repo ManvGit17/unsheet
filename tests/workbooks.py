@@ -65,7 +65,7 @@ def build(
         for s, cells in sheets.items() for a, v in cells.items()
     )  # fmt: skip
     engine = Engine(sheets, names) if needs_engine else None
-    book = xlsxwriter.Workbook(str(path), {"strings_to_formulas": False, "strings_to_numbers": False})
+    book = xlsxwriter.Workbook(str(path), {"strings_to_formulas": False, "strings_to_numbers": False, "use_future_functions": True})
     tabs = {name: book.add_worksheet(name) for name in sheets}
     for name, text in (names or {}).items():
         book.define_name(name, "=" + text.lstrip("="))

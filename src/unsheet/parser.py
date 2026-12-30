@@ -131,6 +131,10 @@ _QUOTED_SHEET = re.compile(r"'((?:[^']|'')*)'!")
 _PLAIN_SHEET = re.compile(r"((?:\[[^\]]*\])?[^\s'\"!#%&()*+,\-/;<=>@^{}\[\]$]*)!")
 _WORD = re.compile(r"[^\W\d][\w.?\\]*|\\[\w.?\\]*")
 _COMPARE = ("<=", ">=", "<>", "=", "<", ">")
+# Functions added after Excel 2007. Excel always stores them as _xlfn.NAME, so without that prefix the name is a macro's.
+_LATER = frozenset(
+    ["ACOT", "ACOTH", "ARABIC", "BASE", "BITAND", "BITLSHIFT", "BITOR", "BITRSHIFT", "BITXOR", "CHOOSECOLS", "CHOOSEROWS", "COMBINA", "CONCAT", "COT", "COTH", "CSC", "CSCH", "DAYS", "DECIMAL", "DROP", "EXPAND", "FILTER", "FILTERXML", "FORMULATEXT", "GAMMA", "GAUSS", "HSTACK", "IFNA", "IFS", "ISFORMULA", "ISOWEEKNUM", "MAXIFS", "MINIFS", "MUNIT", "NUMBERVALUE", "PDURATION", "PERMUTATIONA", "PHI", "RANDARRAY", "RRI", "SEC", "SECH", "SEQUENCE", "SHEET", "SHEETS", "SORT", "SORTBY", "SWITCH", "TAKE", "TEXTAFTER", "TEXTBEFORE", "TEXTJOIN", "TEXTSPLIT", "TOCOL", "TOROW", "UNICHAR", "UNICODE", "UNIQUE", "VSTACK", "WEBSERVICE", "WRAPCOLS", "WRAPROWS", "XLOOKUP", "XMATCH", "XOR"]
+)
 _PREFIXES = ("_xlfn._xlws.", "_xlfn.", "_xlws.")
 
 
@@ -620,6 +624,8 @@ class _Scan:
                 word = word[len(prefix) :]
         upper = word.upper()
         if self.peek() == "(":
+            if upper in _LATER and len(word) == len(match[0]):
+                raise FormulaError("it calls a macro")
             return self.call(upper)
         if self.peek() == "[":
             table = self.p.tables.get(word.lower())
